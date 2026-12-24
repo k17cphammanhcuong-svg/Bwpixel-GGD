@@ -167,6 +167,8 @@ export function createInitialGameState() {
       /** @type {Array<object>} */
       buildings: [],
       /** @type {Array<object>} */
+      farms: [],
+      /** @type {Array<object>} */
       effects: createEffectPool(),
     },
     season: {

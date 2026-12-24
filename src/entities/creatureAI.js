@@ -47,9 +47,9 @@ const WEIGHTS_STORAGE_KEY = 'bw2_pixel_creature_weights_v1';
 const META_STORAGE_KEY = 'bw2_pixel_creature_meta_v1';
 
 const DEFAULT_WEIGHTS = Object.freeze({
-  help_gather: 28,
-  help_build: 20,
-  entertain: 22,
+  help_gather: 22,
+  help_build: 18,
+  entertain: 26,
   steal_food: 16,
   scare_villager: 16,
 });
@@ -349,6 +349,8 @@ export class CreatureAISystem {
       this._observeWeightNudge(c, CREATURE_ACTION.HELP_BUILD, 2);
     } else if (payload.role === 'wood' || payload.role === 'stone') {
       this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 2);
+    } else if (payload.role === 'farm') {
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 1);
     } else {
       return;
     }
@@ -561,12 +563,14 @@ export class CreatureAISystem {
       let mult = 1.0;
 
       if (key === CREATURE_ACTION.HELP_GATHER) {
-        if (village.wood < 15 || village.food < 25 || hasUnfinished) mult = 1.45;
+        if (village.wood < 12 || village.food < 14) mult = 1.22;
+        else if (village.food >= 45 && village.wood >= 24 && !hasUnfinished) mult = 0.62;
       } else if (key === CREATURE_ACTION.HELP_BUILD) {
         if (!hasUnfinished) mult = 0.0;
-        else if (alignment >= 10) mult = 1.5;
+        else if (alignment >= 10) mult = 1.25;
       } else if (key === CREATURE_ACTION.ENTERTAIN) {
         if (!hasVillagers) mult = 0.15;
+        else if (village.food >= 45) mult = alignment >= 20 ? 1.45 : 1.25;
         else if (alignment >= 20) mult = 1.3;
       } else if (key === CREATURE_ACTION.STEAL_FOOD) {
         const seasonName = gameState.season ? gameState.season.name : 'spring';
@@ -979,12 +983,13 @@ export class CreatureAISystem {
       if (arrived) {
         if (c.currentAction === CREATURE_ACTION.HELP_GATHER) {
           const granary = this.world.findBuildingByType('granary');
-          c.carryingKind = 'wood';
+          const res = this._findResourceById(c.targetId);
+          c.carryingKind = res && res.kind === 'food' ? 'food' : 'wood';
           c.phase = 'carry';
           c.targetX = granary ? granary.x + 24 : gameState.world.island.cx;
           c.targetY = granary ? granary.y + 22 : gameState.world.island.cy;
           c.stateTimer = 10.0;
-          this.world.spawnDust(c.x, c.y, 4, '#d4a373');
+          this.world.spawnDust(c.x, c.y, 4, c.carryingKind === 'food' ? '#f4c542' : '#d4a373');
         } else {
           c.phase = 'perform';
           c.stateTimer = 2.6;
@@ -1002,10 +1007,14 @@ export class CreatureAISystem {
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.92);
       this._setWalkAnim(c, dt, 8.5);
       if (arrived || c.stateTimer <= 0) {
+        const carried = c.carryingKind || 'wood';
         c.carryingKind = null;
-        const carryScale = c.growth >= 1.2 ? 1.5 : 1.0;
-        gameState.village.wood += Math.round(12 * carryScale);
-        gameState.village.food += Math.round(10 * carryScale);
+        const carryScale = c.growth >= 1.2 ? 1.35 : 1.0;
+        if (carried === 'food') {
+          gameState.village.food += Math.round(6 * carryScale);
+        } else {
+          gameState.village.wood += Math.round(7 * carryScale);
+        }
         c.lastAction = CREATURE_ACTION.HELP_GATHER;
         c.lastActionTimer = MEMORY_WINDOW;
         this._addGrowth(c, 0.012);
@@ -1208,10 +1217,17 @@ export class CreatureAISystem {
     }
 
     if (c.carryingKind) {
-      ctx.fillStyle = '#8d5524';
-      ctx.fillRect(-10, -c.renderH - 2, 20, 8);
-      ctx.fillStyle = '#d4a373';
-      ctx.fillRect(6, -c.renderH - 2, 4, 8);
+      if (c.carryingKind === 'food') {
+        ctx.fillStyle = '#e67e22';
+        ctx.fillRect(-9, -c.renderH - 2, 18, 9);
+        ctx.fillStyle = '#ffd97d';
+        ctx.fillRect(-6, -c.renderH - 4, 12, 4);
+      } else {
+        ctx.fillStyle = '#8d5524';
+        ctx.fillRect(-10, -c.renderH - 2, 20, 8);
+        ctx.fillStyle = '#d4a373';
+        ctx.fillRect(6, -c.renderH - 2, 4, 8);
+      }
     }
 
     ctx.restore();

@@ -4,15 +4,16 @@ import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
 /**
  * Villager Utility AI System (Milestone 2 — v0.2-villagers).
  * - Spawns 6 autonomous villagers with 3 core stats: hunger, energy, faith.
- * - Evaluates Utility scores to choose: Eat -> GatherWood/GatherStone/Build -> Pray -> Sleep.
+ * - Evaluates Utility scores to choose: Eat -> Farm -> GatherWood/GatherStone/Build -> Pray -> Sleep.
  * - Supports God Hand pickup, throw/drop 2.5D physics, and Disciple role assignment
- *   when dropped near trees, stones, or unfinished buildings.
+ *   when dropped near farms, trees, stones, or unfinished buildings.
  * - Zero allocations inside update() and render().
  */
 
 export const VILLAGER_STATE = Object.freeze({
   IDLE: 'Idle',
   EAT: 'Eat',
+  FARM: 'Farm',
   GATHER_WOOD: 'GatherWood',
   GATHER_STONE: 'GatherStone',
   BUILD: 'Build',
@@ -317,16 +318,17 @@ export class VillagerAISystem {
       v.inWater = false;
 
       // Update core stats
-      v.hunger = Math.min(100, v.hunger + dt * 1.35);
+      v.hunger = Math.min(100, v.hunger + dt * 1.05);
       if (v.state === VILLAGER_STATE.SLEEP) {
         v.energy = Math.min(100, v.energy + dt * 14);
       } else {
         const baseDrain =
           v.state === VILLAGER_STATE.GATHER_WOOD ||
           v.state === VILLAGER_STATE.GATHER_STONE ||
-          v.state === VILLAGER_STATE.BUILD
-            ? 2.2
-            : 1.05;
+          v.state === VILLAGER_STATE.BUILD ||
+          v.state === VILLAGER_STATE.FARM
+            ? 2.0
+            : 1.0;
         const isDrought =
           gameState.season &&
           gameState.season.name === 'summer' &&
@@ -563,6 +565,25 @@ export class VillagerAISystem {
       }
     }
 
+    // 1b. Check nearby farm plot -> Farmer Disciple
+    const farm = this.world.findFarmAt ? this.world.findFarmAt(v.x, v.y, DISCIPLE_RADIUS) : null;
+    if (farm) {
+      v.discipleRole = 'farm';
+      v.discipleTimer = DISCIPLE_DURATION;
+      v.state = VILLAGER_STATE.FARM;
+      v.targetId = farm.id;
+      v.targetX = farm.x + (Math.random() - 0.5) * 24;
+      v.targetY = farm.y + (Math.random() - 0.5) * 14;
+      v.actionTimer = 0;
+      v.thinkTimer = 2.0;
+      v.faith = Math.min(100, v.faith + 6);
+      this.world.spawnSpark(v.x, v.y - 34, '#f4c542');
+      this._disciplePayload.villager = v;
+      this._disciplePayload.role = 'farm';
+      eventBus.emit('villager:discipleAssigned', this._disciplePayload);
+      return;
+    }
+
     // 2. Check nearby wood or stone resource
     const resources = gameState.world.resources;
     let nearestRes = null;
@@ -630,48 +651,91 @@ export class VillagerAISystem {
       sleepScore = 42 + (32 - v.energy) * 1.75;
     }
 
-    // 3. Build / GatherWood / GatherStone scores
+    // 3. Farm / Build / GatherWood / GatherStone scores
     const unfinished = this.world.findUnfinishedBuilding();
+    const farms = gameState.world.farms;
+    const hasFarms = farms && farms.length > 0;
+    let hasRipeFarm = false;
+    if (hasFarms) {
+      for (let i = 0; i < farms.length; i++) {
+        if (farms[i].growth >= 1) {
+          hasRipeFarm = true;
+          break;
+        }
+      }
+    }
+
+    const seasonName = gameState.season ? gameState.season.name : 'spring';
+    let farmScore = 0;
     let buildScore = 0;
     let woodScore = 0;
     let stoneScore = 0;
 
+    if (hasFarms && seasonName !== 'winter') {
+      const food = gameState.village.food;
+      if (food < 30) farmScore = 76;
+      else if (food < 60) farmScore = 62;
+      else if (hasRipeFarm && food < 110) farmScore = 58;
+      else if (food < 95) farmScore = 44;
+      else farmScore = 24;
+    } else if (hasFarms && seasonName === 'winter' && hasRipeFarm) {
+      // Allow harvesting any already-ripe crop in Winter
+      farmScore = 64;
+    }
+
     if (unfinished) {
       if (gameState.village.wood >= 8) {
-        buildScore = 58;
-        woodScore = 36;
+        buildScore = 64;
+        woodScore = 42;
       } else {
-        woodScore = 62;
-        buildScore = 30;
+        woodScore = 68;
+        buildScore = 32;
       }
-      stoneScore = gameState.village.stone < 12 ? 42 : 20;
+      stoneScore = gameState.village.stone < 12 ? 48 : 26;
     } else {
-      woodScore = gameState.village.wood < 25 ? 46 : 22;
-      stoneScore = gameState.village.stone < 15 ? 36 : 18;
+      woodScore = gameState.village.wood < 35 ? 54 : 32;
+      stoneScore = gameState.village.stone < 20 ? 44 : 24;
     }
 
     // Disciple role boost when guided by God Hand
     if (v.discipleTimer > 0) {
-      if (v.discipleRole === 'wood') woodScore += 42;
+      if (v.discipleRole === 'farm' && hasFarms) farmScore += 42;
+      else if (v.discipleRole === 'wood') woodScore += 42;
       else if (v.discipleRole === 'stone') stoneScore += 42;
       else if (v.discipleRole === 'build' && unfinished) buildScore += 44;
     }
 
-    // 4. Pray score (when well-fed and rested)
+    // Subtle per-villager role diversity so the village splits labor naturally
+    const idNum = parseInt(v.id.slice(4), 10) || 1;
+    if (idNum % 3 === 0) farmScore += 8;
+    else if (idNum % 3 === 1) woodScore += 6;
+    else stoneScore += 4;
+
+    // 4. Pray score (restrained so villagers don't abandon farm/work to sit at the Shrine)
     let prayScore = 0;
     if (v.hunger < 58 && v.energy > 32) {
-      prayScore = 40 + v.faith * 0.32;
+      prayScore = 24 + v.faith * 0.22;
+      if (gameState.village.food >= 70 && gameState.village.wood >= 30 && !unfinished) {
+        prayScore += 18;
+      }
     }
 
     // Seasonal Utility tuning (no mass death when granary is empty)
-    const seasonName = gameState.season ? gameState.season.name : 'spring';
-    if (seasonName === 'autumn') {
-      woodScore += 14;
-      prayScore += 14;
+    if (seasonName === 'spring' && hasFarms) {
+      farmScore += 10;
+    } else if (seasonName === 'autumn') {
+      if (hasFarms) farmScore += 14;
+      woodScore += 12;
+      prayScore += 8;
     }
     if (gameState.village.food <= 0 && v.hunger >= 60) {
-      // Out of food -> pray urgently instead of starving/dying
-      prayScore += 35;
+      if (hasFarms && seasonName !== 'winter') {
+        // Go farm immediately when food hits 0 (only pray if winter stops growth)
+        farmScore += 32;
+        prayScore += 12;
+      } else {
+        prayScore += 35;
+      }
       eatScore = 0;
     }
 
@@ -686,6 +750,10 @@ export class VillagerAISystem {
     if (sleepScore > bestScore) {
       bestScore = sleepScore;
       bestState = VILLAGER_STATE.SLEEP;
+    }
+    if (farmScore > bestScore && hasFarms) {
+      bestScore = farmScore;
+      bestState = VILLAGER_STATE.FARM;
     }
     if (buildScore > bestScore && unfinished) {
       bestScore = buildScore;
@@ -759,6 +827,18 @@ export class VillagerAISystem {
         v.targetId = 'rest';
         v.targetX = v.x;
         v.targetY = v.y;
+      }
+      return;
+    }
+
+    if (nextState === VILLAGER_STATE.FARM) {
+      const farm = this.world.findBestFarm ? this.world.findBestFarm(v) : null;
+      if (farm) {
+        v.targetId = farm.id;
+        v.targetX = farm.x + ((parseInt(v.id.slice(4), 10) || 1) % 2 === 0 ? -14 : 14);
+        v.targetY = farm.y + ((parseInt(v.id.slice(4), 10) || 1) % 3 === 0 ? -6 : 8);
+      } else {
+        v.state = VILLAGER_STATE.PRAY;
       }
       return;
     }
@@ -943,6 +1023,46 @@ export class VillagerAISystem {
       return;
     }
 
+    if (v.state === VILLAGER_STATE.FARM) {
+      const farm = this.world.findFarmById ? this.world.findFarmById(v.targetId) : null;
+      if (!farm) {
+        v.state = VILLAGER_STATE.IDLE;
+        return;
+      }
+      v.walkPhase += dt * 10;
+      const isFarmer = v.discipleTimer > 0 && v.discipleRole === 'farm';
+      if (farm.growth < 1) {
+        const s = gameState.season;
+        const seasonGrowth = s ? s.growthMult : 1.0;
+        const dryFactor = s && s.name === 'summer' && s.moisture < 0.4 ? 0.5 : 1.0;
+        const farmerMult = isFarmer ? 1.35 : 1.0;
+        if (seasonGrowth > 0) {
+          farm.growth = Math.min(1, farm.growth + dt * 0.055 * seasonGrowth * dryFactor * farmerMult);
+        }
+        if (v.actionTimer >= 2.2) {
+          v.actionTimer = 0;
+          this.world.spawnDust(farm.x + (Math.random() - 0.5) * 28, farm.y + 4, 3, '#8d6e4c');
+          v.scaleX = 1.1;
+          v.scaleY = 0.9;
+        }
+      } else if (v.actionTimer >= (isFarmer ? 1.45 : 1.9)) {
+        v.actionTimer = 0;
+        const harvestMult = (gameState.season ? gameState.season.harvestMult : 1.0) * (isFarmer ? 1.35 : 1.0);
+        const yieldFood = Math.max(4, Math.round(14 * harvestMult));
+        gameState.village.food += yieldFood;
+        farm.growth = 0.14;
+        v.faith = Math.min(100, v.faith + 3);
+        this.world.spawnDust(farm.x, farm.y - 4, 6, '#f4c542');
+        this.world.spawnSpark(farm.x, farm.y - 18, '#ffe885');
+        v.scaleX = 1.14;
+        v.scaleY = 0.88;
+        this._needPayload.villager = v;
+        this._needPayload.amount = 3;
+        eventBus.emit('villager:needMet', this._needPayload);
+      }
+      return;
+    }
+
     if (v.state === VILLAGER_STATE.GATHER_WOOD || v.state === VILLAGER_STATE.GATHER_STONE) {
       // Chopping / mining motion scaled by seasonal harvestMult + 35% Disciple bonus
       v.walkPhase += dt * 11;
@@ -1039,6 +1159,8 @@ export class VillagerAISystem {
       v.needIcon = 'cold';
     } else if (v.energy <= 28 || v.state === VILLAGER_STATE.SLEEP) {
       v.needIcon = 'sleep';
+    } else if (v.state === VILLAGER_STATE.FARM) {
+      v.needIcon = 'farm';
     } else if (
       v.state === VILLAGER_STATE.GATHER_WOOD ||
       v.state === VILLAGER_STATE.BUILD ||
@@ -1185,6 +1307,16 @@ export class VillagerAISystem {
       ctx.fillRect(ix - 4, iy - 3, 8, 6);
       ctx.fillStyle = '#ffd97d';
       ctx.fillRect(ix - 3, iy - 4, 6, 3);
+    } else if (icon === 'farm') {
+      // Pixel golden wheat stalk
+      ctx.fillStyle = '#8d6e4c';
+      ctx.fillRect(ix - 1, iy + 1, 2, 4);
+      ctx.fillStyle = '#f4c542';
+      ctx.fillRect(ix - 1, iy - 5, 2, 6);
+      ctx.fillRect(ix - 4, iy - 3, 3, 2);
+      ctx.fillRect(ix + 1, iy - 2, 3, 2);
+      ctx.fillStyle = '#fff3a1';
+      ctx.fillRect(ix - 1, iy - 5, 2, 2);
     } else if (icon === 'wood') {
       // Pixel wood log
       ctx.fillStyle = '#8d5524';

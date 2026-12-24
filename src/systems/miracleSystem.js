@@ -412,6 +412,9 @@ export class MiracleSystem {
     const savedTrees = this.world.extinguishTreesInRadius
       ? this.world.extinguishTreesInRadius(x, y, cfg.radius)
       : 0;
+    const wateredFarms = this.world.waterFarmsInRadius
+      ? this.world.waterFarmsInRadius(x, y, cfg.radius)
+      : 0;
 
     const zone = this._acquireZone();
     zone.active = true;
@@ -426,7 +429,7 @@ export class MiracleSystem {
 
     this.world.spawnSpark(x, y - 24, '#80f5ff');
 
-    const isSummerBonus = s.name === 'summer' || savedTrees > 0;
+    const isSummerBonus = s.name === 'summer' || savedTrees > 0 || wateredFarms > 0;
     this._alignPayload.delta = isSummerBonus ? 10 : 6;
     this._alignPayload.reason = isSummerBonus ? 'miracle_rain_summer' : 'miracle_rain';
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);

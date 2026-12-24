@@ -211,6 +211,7 @@ export class WorldSystem {
     this._buildTerrainCache();
     this._initWaveSeeds();
     this._spawnInitialBuildings();
+    this._spawnInitialFarms();
     this._spawnInitialResources();
     this._loadSeason();
 
@@ -447,6 +448,146 @@ export class WorldSystem {
       }
     }
     gameState.village.housingCap = Math.min(gameState.village.maxPop, Math.max(4, builtHouses * 4 + 4));
+  }
+
+  _spawnInitialFarms() {
+    const { cx, cy } = gameState.world.island;
+    const farms = gameState.world.farms;
+    farms.length = 0;
+
+    farms.push(
+      {
+        id: 'farm_1',
+        x: cx - 122,
+        y: cy + 92,
+        w: 62,
+        h: 38,
+        growth: 0.72,
+        wateredTimer: 0,
+      },
+      {
+        id: 'farm_2',
+        x: cx - 196,
+        y: cy + 44,
+        w: 62,
+        h: 38,
+        growth: 0.38,
+        wateredTimer: 0,
+      }
+    );
+  }
+
+  findFarmById(id) {
+    const farms = gameState.world.farms;
+    for (let i = 0; i < farms.length; i++) {
+      if (farms[i].id === id) return farms[i];
+    }
+    return null;
+  }
+
+  findFarmAt(x, y, radius = 64) {
+    const farms = gameState.world.farms;
+    let best = null;
+    let bestDist = radius;
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      const d = Math.hypot(x - f.x, y - f.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Picks the best farm plot for a villager, prioritizing ripe crops and balanced labor.
+   * @param {object} v
+   */
+  findBestFarm(v) {
+    const farms = gameState.world.farms;
+    const villagers = gameState.village.villagers;
+    let best = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      let assigned = 0;
+      for (let j = 0; j < villagers.length; j++) {
+        const ov = villagers[j];
+        if (ov.id !== v.id && ov.targetId === f.id) {
+          assigned++;
+        }
+      }
+      const d = Math.hypot(f.x - v.x, f.y - v.y);
+      const ripeBonus = f.growth >= 1 ? 120 : f.growth * 35;
+      const score = ripeBonus - assigned * 95 - d * 0.25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  waterFarmsInRadius(x, y, radius) {
+    const farms = gameState.world.farms;
+    let watered = 0;
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (Math.hypot(f.x - x, f.y - y) <= radius + 28) {
+        f.growth = Math.min(1, f.growth + 0.35);
+        f.wateredTimer = 18;
+        this.spawnSpark(f.x, f.y - 10, '#80f5ff');
+        watered++;
+      }
+    }
+    return watered;
+  }
+
+  _updateFarms(dt) {
+    const farms = gameState.world.farms;
+    const s = gameState.season;
+    const baseGrowth = s ? s.growthMult : 1.0;
+
+    // Unlock up to 2 more farm plots organically as the village grows
+    const { cx, cy } = gameState.world.island;
+    if (farms.length === 2) {
+      const windmill = this.findBuildingByType('windmill');
+      if ((windmill && windmill.built) || gameState.village.villagers.length >= 8) {
+        farms.push({
+          id: 'farm_3',
+          x: cx - 196,
+          y: cy + 98,
+          w: 62,
+          h: 38,
+          growth: 0.2,
+          wateredTimer: 0,
+        });
+      }
+    } else if (farms.length === 3 && gameState.village.villagers.length >= 11) {
+      farms.push({
+        id: 'farm_4',
+        x: cx - 64,
+        y: cy + 140,
+        w: 62,
+        h: 38,
+        growth: 0.2,
+        wateredTimer: 0,
+      });
+    }
+
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (f.wateredTimer > 0) {
+        f.wateredTimer = Math.max(0, f.wateredTimer - dt);
+      }
+      if (f.growth < 1 && baseGrowth > 0) {
+        const dryFactor = s && s.name === 'summer' && s.moisture < 0.4 ? 0.5 : 1.0;
+        const waterBoost = f.wateredTimer > 0 ? 1.8 : 1.0;
+        f.growth = Math.min(1, f.growth + dt * 0.022 * baseGrowth * dryFactor * waterBoost);
+      }
+    }
   }
 
   _spawnInitialResources() {
@@ -905,6 +1046,7 @@ export class WorldSystem {
     this._resolveResourceCollisions();
     this._updateEffects(dt);
     this._updateSeason(dt);
+    this._updateFarms(dt);
     this._updateWeather(dt);
     this._updateVillageExpansion(dt);
 
@@ -1277,6 +1419,9 @@ export class WorldSystem {
     // 2b. Soft drifting cloud shadows over the island
     this._renderClouds(ctx);
 
+    // 2c. Pixel-art village farm plots (tilled soil -> green shoots -> swaying golden grain)
+    this._renderFarms(ctx);
+
     // 3. Influence Ring on ground around the Shrine
     this._renderInfluenceRing(ctx);
 
@@ -1327,6 +1472,77 @@ export class WorldSystem {
 
     // 7. Lightweight seasonal tint + Alignment shift + Day/Night cycle + 45-particle weather pool
     this._renderSeasonAtmosphere(ctx);
+  }
+
+  _renderFarms(ctx) {
+    const farms = gameState.world.farms;
+    if (!farms || farms.length === 0) return;
+
+    const isWinter = gameState.season && gameState.season.name === 'winter';
+    const sway = Math.sin(gameState.time * 3.2) * 1.5;
+
+    ctx.save();
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      const left = Math.round(f.x - f.w * 0.5);
+      const top = Math.round(f.y - f.h * 0.5);
+
+      // Wooden border / grass trim
+      ctx.fillStyle = '#5c4028';
+      ctx.fillRect(left - 2, top - 2, f.w + 4, f.h + 4);
+
+      // Soil bed (darker when watered or moist)
+      ctx.fillStyle = f.wateredTimer > 0 ? '#4e321c' : '#6e4726';
+      ctx.fillRect(left, top, f.w, f.h);
+
+      // 4 plowed soil furrows
+      for (let row = 0; row < 4; row++) {
+        const ry = top + 4 + row * 9;
+        ctx.fillStyle = f.wateredTimer > 0 ? '#3a2312' : '#57361b';
+        ctx.fillRect(left + 3, ry, f.w - 6, 4);
+
+        // Crops along each furrow (3 visual stages)
+        if (f.growth >= 0.12) {
+          const isRipe = f.growth >= 1;
+          const isSprout = f.growth < 0.6;
+          const stalkH = isRipe ? 7 : isSprout ? 3 : 5;
+          const dx = isRipe ? Math.round(sway) : 0;
+
+          ctx.fillStyle = isWinter
+            ? '#b0bec5'
+            : isRipe
+              ? '#f4c542'
+              : isSprout
+                ? '#76c442'
+                : '#4da635';
+
+          for (let col = 0; col < 7; col++) {
+            const cx = left + 6 + col * 8 + dx;
+            ctx.fillRect(cx, ry - stalkH + 2, 4, stalkH);
+          }
+
+          if (isRipe && !isWinter) {
+            ctx.fillStyle = '#fff3a1';
+            for (let col = 0; col < 7; col++) {
+              const cx = left + 7 + col * 8 + dx;
+              ctx.fillRect(cx, ry - stalkH + 2, 2, 2);
+            }
+          }
+        }
+      }
+
+      // Subtle golden highlight corner when ready to harvest
+      if (f.growth >= 1 && !isWinter) {
+        ctx.strokeStyle = 'rgba(255, 232, 115, 0.78)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(left - 2, top - 2, f.w + 4, f.h + 4);
+      } else if (f.wateredTimer > 0) {
+        ctx.strokeStyle = 'rgba(128, 222, 255, 0.6)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(left - 2, top - 2, f.w + 4, f.h + 4);
+      }
+    }
+    ctx.restore();
   }
 
   _renderClouds(ctx) {
