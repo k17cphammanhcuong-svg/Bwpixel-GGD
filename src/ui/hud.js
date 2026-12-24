@@ -1,18 +1,77 @@
+import { eventBus } from '../core/eventBus.js';
 import { gameState } from '../core/gameState.js';
 
 /**
- * Minimalist HUD (Milestone 3 — v0.3-creature).
+ * Minimalist HUD (Milestone 6 — v0.6-world-expansion).
  * Strictly follows GDD.md NON-GOALS:
  * - Clean screen, no skill buttons, no EXP/Level, no HP bars, no gold/shop.
- * - Displays ONLY: Mana bar (top-left), Good/Evil Alignment bar (top-center),
- *   and Population count (top-right).
+ * - Displays: Mana bar (top-left), Good/Evil Alignment bar (top-center),
+ *   compact Season badge + Population (top-right), plus two tiny utility icons
+ *   ('?' 3-gesture reference card and audio mute toggle).
  * - Zero allocations per frame.
  */
 
 export class HudUI {
-  constructor() {
+  /**
+   * @param {import('../core/audio.js').AudioSystem} [audioSystem]
+   */
+  constructor(audioSystem) {
+    this.audio = audioSystem || null;
     this._displayMana = gameState.belief.mana;
     this._displayAlignment = gameState.belief.alignment;
+    this._showGuide = true;
+    this._guideAutoDismissed = false;
+    this._unsubs = [];
+
+    // Cached hit rects for the two tiny utility icons (updated in render)
+    this._helpRect = { x: 14, y: 52, w: 26, h: 26 };
+    this._muteRect = { x: 46, y: 52, w: 26, h: 26 };
+  }
+
+  init() {
+    this.destroy();
+    this._unsubs = [
+      eventBus.on('MIRACLE_CAST', () => {
+        if (!this._guideAutoDismissed) {
+          this._guideAutoDismissed = true;
+          this._showGuide = false;
+        }
+      }),
+      eventBus.on('CAMPFIRE_CREATED', () => {
+        if (!this._guideAutoDismissed) {
+          this._guideAutoDismissed = true;
+          this._showGuide = false;
+        }
+      }),
+    ];
+  }
+
+  destroy() {
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
+  }
+
+  /**
+   * Handles screen-space clicks on the tiny '?' or Mute utility icons.
+   * Returns true if the click was consumed by the HUD.
+   */
+  handleScreenTap(sx, sy) {
+    const h = this._helpRect;
+    if (sx >= h.x && sx <= h.x + h.w && sy >= h.y && sy <= h.y + h.h) {
+      this._showGuide = !this._showGuide;
+      this._guideAutoDismissed = true;
+      return true;
+    }
+
+    const m = this._muteRect;
+    if (this.audio && sx >= m.x && sx <= m.x + m.w && sy >= m.y && sy <= m.y + m.h) {
+      this.audio.toggleMute();
+      return true;
+    }
+
+    return false;
   }
 
   update(dt) {
@@ -25,6 +84,7 @@ export class HudUI {
     const { width } = gameState.viewport;
     const belief = gameState.belief;
     const popCount = gameState.village.villagers.length;
+    const popCap = gameState.village.housingCap || 8;
 
     const padX = 14;
     const padY = 12;
@@ -80,15 +140,30 @@ export class HudUI {
       trackY + barH * 0.5 + 1
     );
 
+    // --- 1b. Tiny '?' Gesture Guide & Mute icons below Mana bar ---
+    this._helpRect.x = padX;
+    this._helpRect.y = padY + panelH + 6;
+    this._muteRect.x = padX + 32;
+    this._muteRect.y = padY + panelH + 6;
+
+    this._renderTinyIconBtn(ctx, this._helpRect, this._showGuide, '?');
+    if (this.audio) {
+      this._renderMuteBtn(ctx, this._muteRect, this.audio.muted);
+    }
+
+    if (this._showGuide) {
+      this._renderGestureGuideCard(ctx, padX, this._helpRect.y + this._helpRect.h + 6);
+    }
+
     // --- 2. Top-Center: Good / Evil Alignment Bar (-100 .. +100) ---
     const alignPanelW = Math.min(164, Math.max(116, Math.floor(width * 0.24)));
     const alignPanelH = 34;
     const alignX = Math.round((width - alignPanelW) * 0.5);
     const alignY = padY;
 
-    // Only draw centered if it doesn't collide with side panels on very narrow screens
-    const popW = 64;
-    if (alignX > padX + panelW + 6 && alignX + alignPanelW < width - padX - popW - 6) {
+    const popW = 76;
+    const seasonW = 64;
+    if (alignX > padX + panelW + 6 && alignX + alignPanelW < width - padX - popW - seasonW - 14) {
       ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
       ctx.fillRect(alignX, alignY, alignPanelW, alignPanelH);
       ctx.strokeStyle =
@@ -100,13 +175,11 @@ export class HudUI {
       ctx.lineWidth = 2;
       ctx.strokeRect(alignX, alignY, alignPanelW, alignPanelH);
 
-      // Left (Evil crimson dot) & Right (Good golden dot)
       ctx.fillStyle = '#ef5350';
       ctx.fillRect(alignX + 8, alignY + 13, 8, 8);
       ctx.fillStyle = '#ffe082';
       ctx.fillRect(alignX + alignPanelW - 16, alignY + 13, 8, 8);
 
-      // Track
       const aTrackX = alignX + 22;
       const aTrackY = alignY + 13;
       const aTrackW = alignPanelW - 44;
@@ -115,19 +188,16 @@ export class HudUI {
       ctx.fillStyle = '#1b1622';
       ctx.fillRect(aTrackX, aTrackY, aTrackW, aTrackH);
 
-      // Left evil half tint & right good half tint
       const halfW = Math.floor(aTrackW * 0.5);
       ctx.fillStyle = 'rgba(211, 47, 47, 0.45)';
       ctx.fillRect(aTrackX + 1, aTrackY + 1, halfW - 1, aTrackH - 2);
       ctx.fillStyle = 'rgba(255, 213, 79, 0.45)';
       ctx.fillRect(aTrackX + halfW, aTrackY + 1, aTrackW - halfW - 1, aTrackH - 2);
 
-      // Center zero tick
       ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
       ctx.fillRect(aTrackX + halfW, aTrackY - 2, 1, aTrackH + 4);
 
-      // Alignment marker
-      const norm = (this._displayAlignment + 100) / 200; // 0..1
+      const norm = (this._displayAlignment + 100) / 200;
       const markerX = Math.round(aTrackX + 2 + norm * (aTrackW - 4));
       ctx.fillStyle =
         this._displayAlignment >= 15
@@ -152,7 +222,7 @@ export class HudUI {
     ctx.lineWidth = 2;
     ctx.strokeRect(popX, popY, popW, popH);
 
-    const vx = popX + 12;
+    const vx = popX + 10;
     const vy = popY + 8;
     ctx.fillStyle = '#ffd9a8';
     ctx.fillRect(vx + 2, vy, 8, 6);
@@ -162,16 +232,73 @@ export class HudUI {
     ctx.fillRect(vx + 2, vy + 14, 3, 4);
     ctx.fillRect(vx + 7, vy + 14, 3, 4);
 
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#fff8e1';
-    ctx.fillText(`${popCount}`, popX + 34, popY + popH * 0.5 + 1);
+    ctx.fillText(`${popCount}/${popCap}`, popX + 28, popY + popH * 0.5 + 1);
 
     // --- 4. Compact Season Badge (icon + progress ring + year) next to Population ---
-    this._renderSeasonBadge(ctx, popX - 8 - 64, popY, 64, popH);
+    this._renderSeasonBadge(ctx, popX - 8 - seasonW, popY, seasonW, popH);
 
     ctx.restore();
+  }
+
+  _renderTinyIconBtn(ctx, rect, active, label) {
+    ctx.fillStyle = active ? 'rgba(26, 62, 88, 0.85)' : 'rgba(13, 27, 42, 0.68)';
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.strokeStyle = active ? 'rgba(128, 245, 255, 0.8)' : 'rgba(180, 210, 230, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+    ctx.font = 'bold 13px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff8e1';
+    ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 1);
+  }
+
+  _renderMuteBtn(ctx, rect, muted) {
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.68)';
+    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    ctx.strokeStyle = muted ? 'rgba(239, 83, 80, 0.65)' : 'rgba(180, 210, 230, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+
+    const cx = rect.x + 8;
+    const cy = rect.y + 9;
+    ctx.fillStyle = muted ? '#ef5350' : '#fff8e1';
+    ctx.fillRect(cx, cy + 2, 4, 4);
+    ctx.fillRect(cx + 4, cy, 3, 8);
+    if (muted) {
+      ctx.fillRect(cx + 9, cy + 1, 2, 2);
+      ctx.fillRect(cx + 11, cy + 3, 2, 2);
+      ctx.fillRect(cx + 9, cy + 5, 2, 2);
+    } else {
+      ctx.fillRect(cx + 9, cy + 2, 2, 4);
+      ctx.fillRect(cx + 12, cy + 1, 2, 6);
+    }
+  }
+
+  _renderGestureGuideCard(ctx, x, y) {
+    const w = 152;
+    const h = 68;
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.76)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255, 232, 163, 0.45)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+
+    ctx.fillStyle = '#80f5ff';
+    ctx.fillText('O   Mua (15)', x + 10, y + 15);
+    ctx.fillStyle = '#ff8a65';
+    ctx.fillText('Z/V Lua (20)', x + 10, y + 34);
+    ctx.fillStyle = '#ffd54f';
+    ctx.fillText('@/+ An  (18)', x + 10, y + 53);
   }
 
   _renderSeasonBadge(ctx, x, y, w, h) {
@@ -179,7 +306,7 @@ export class HudUI {
     if (!s) return;
 
     const progress = s.duration > 0 ? Math.max(0, Math.min(1, s.timer / s.duration)) : 0;
-    let ringColor = '#f48fb1'; // spring
+    let ringColor = '#f48fb1';
     if (s.name === 'summer') ringColor = '#ffd54f';
     else if (s.name === 'autumn') ringColor = '#ff9800';
     else if (s.name === 'winter') ringColor = '#81d4fa';
@@ -190,7 +317,6 @@ export class HudUI {
     ctx.lineWidth = 2;
     ctx.strokeRect(x, y, w, h);
 
-    // Progress ring
     const cx = x + 17;
     const cy = y + h * 0.5;
     const r = 10;
@@ -207,35 +333,29 @@ export class HudUI {
     ctx.arc(cx, cy, r, -Math.PI * 0.5, -Math.PI * 0.5 + progress * Math.PI * 2);
     ctx.stroke();
 
-    // Tiny pixel season icon inside the ring
     const ix = Math.round(cx);
     const iy = Math.round(cy);
     if (s.name === 'spring') {
-      // Pink blossom petal
       ctx.fillStyle = '#ffd1dc';
       ctx.fillRect(ix - 3, iy - 1, 6, 2);
       ctx.fillRect(ix - 1, iy - 3, 2, 6);
       ctx.fillStyle = '#ffe082';
       ctx.fillRect(ix - 1, iy - 1, 2, 2);
     } else if (s.name === 'summer') {
-      // Golden sun
       ctx.fillStyle = '#ffd54f';
       ctx.fillRect(ix - 3, iy - 3, 6, 6);
       ctx.fillStyle = '#fff59d';
       ctx.fillRect(ix - 2, iy - 2, 4, 4);
     } else if (s.name === 'autumn') {
-      // Amber leaf
       ctx.fillStyle = '#ff9800';
       ctx.fillRect(ix - 3, iy - 2, 6, 4);
       ctx.fillRect(ix - 1, iy - 4, 2, 8);
     } else {
-      // Crisp snowflake
       ctx.fillStyle = '#e1f5fe';
       ctx.fillRect(ix - 1, iy - 4, 2, 8);
       ctx.fillRect(ix - 4, iy - 1, 8, 2);
     }
 
-    // Year label
     ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';

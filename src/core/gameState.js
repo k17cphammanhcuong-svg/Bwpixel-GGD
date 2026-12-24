@@ -5,8 +5,8 @@
  * 4-season cycle state, pooled effects, miracle stroke & active zones, and God Hand state.
  */
 
-export const WORLD_WIDTH = 960;
-export const WORLD_HEIGHT = 600;
+export const WORLD_WIDTH = 1600;
+export const WORLD_HEIGHT = 1000;
 
 export const HAND_STATE = Object.freeze({
   IDLE: 'Idle',
@@ -97,8 +97,8 @@ function createWeatherPool() {
   const pool = new Array(SEASON_PARTICLE_POOL_SIZE);
   for (let i = 0; i < SEASON_PARTICLE_POOL_SIZE; i++) {
     pool[i] = {
-      x: (i * 73) % WORLD_WIDTH,
-      y: (i * 47) % WORLD_HEIGHT,
+      x: (i * 113) % WORLD_WIDTH,
+      y: (i * 71) % WORLD_HEIGHT,
       vx: -12 + (i % 5) * 4,
       vy: 18 + (i % 4) * 7,
       size: i % 3 === 0 ? 4 : 3,
@@ -138,21 +138,29 @@ export function createInitialGameState() {
   return {
     time: 0,
     viewport: {
-      width: window.innerWidth || WORLD_WIDTH,
-      height: window.innerHeight || WORLD_HEIGHT,
+      width: window.innerWidth || 960,
+      height: window.innerHeight || 600,
       dpr: Math.min(window.devicePixelRatio || 1, 2),
+      baseScale: 1,
       scale: 1,
       offsetX: 0,
       offsetY: 0,
+    },
+    camera: {
+      x: WORLD_WIDTH * 0.5,
+      y: WORLD_HEIGHT * 0.5,
+      zoom: 1.25,
+      minZoom: 0.72,
+      maxZoom: 2.15,
     },
     world: {
       width: WORLD_WIDTH,
       height: WORLD_HEIGHT,
       island: {
-        cx: WORLD_WIDTH / 2,
-        cy: WORLD_HEIGHT / 2 + 12,
-        rx: 345,
-        ry: 215,
+        cx: WORLD_WIDTH * 0.5,
+        cy: WORLD_HEIGHT * 0.5 + 10,
+        rx: 590,
+        ry: 370,
       },
       /** @type {Array<object>} */
       resources: [],
@@ -178,8 +186,10 @@ export function createInitialGameState() {
       /** @type {Array<object>} */
       villagers: [],
       food: 55,
-      wood: 20,
-      stone: 10,
+      wood: 24,
+      stone: 14,
+      housingCap: 8,
+      maxPop: 20,
     },
     creature: null,
     belief: {
@@ -187,8 +197,8 @@ export function createInitialGameState() {
       maxMana: 100,
       totalBelief: 35,
       alignment: 0, // -100 (Evil) to +100 (Good)
-      influenceRadius: 165,
-      targetInfluenceRadius: 165,
+      influenceRadius: 235,
+      targetInfluenceRadius: 235,
       pulse: 0,
     },
     miracle: {

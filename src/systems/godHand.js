@@ -156,8 +156,14 @@ export class GodHandSystem {
       return;
     }
 
-    // 2. If a miracle is already charged in the God Hand palm, click/tap casts it!
+    // 2. If a miracle is already charged in the God Hand palm, click/tap casts it inside Influence Ring!
     if (hand.chargedMiracle && this.miracle) {
+      if (!this.world.isPointInInfluence(e.x, e.y)) {
+        gameState.miracle.feedbackTimer = 0.45;
+        gameState.miracle.feedbackColor = '#ef5350';
+        this.world.spawnDust(e.x, e.y, 4, '#ef5350');
+        return;
+      }
       const type = hand.chargedMiracle;
       hand.chargedMiracle = null;
       this.miracle.castMiracle(type, e.x, e.y);
@@ -166,16 +172,21 @@ export class GodHandSystem {
       return;
     }
 
-    // 3. Pressing on the White Wolf -> Pet / Slap interaction
+    // 3. Pressing on the White Wolf -> Pet / Slap interaction (works anywhere)
     if (this.creature && this.creature.isPointOnCreature(e.x, e.y)) {
       hand.hoveredId = gameState.creature ? gameState.creature.id : null;
       hand.hoveredType = 'creature';
       return;
     }
 
-    // 4. Pressing on a villager or resource -> Grab
+    // 4. Pressing on a villager or resource -> Grab (only inside Influence Ring)
     const target = this._findGrabbableAt(e.x, e.y);
     if (target) {
+      if (!this.world.isPointInInfluence(target.x, target.y)) {
+        gameState.miracle.feedbackTimer = 0.4;
+        gameState.miracle.feedbackColor = '#90a4ae';
+        return;
+      }
       const targetType = target.entityType === 'villager' ? 'villager' : 'resource';
       hand.state = HAND_STATE.GRAB;
       hand.grabbedId = target.id;
@@ -480,8 +491,16 @@ export class GodHandSystem {
     const drawY = isGrabbing ? hy - GRAB_ALTITUDE - 10 : hy - 6;
     const alignment = gameState.belief.alignment;
     const chargedCfg = hand.chargedMiracle ? MIRACLE_CONFIG[hand.chargedMiracle] : null;
+    const outOfReach =
+      !isGrabbing &&
+      !isDrawing &&
+      hand.hoveredType !== 'creature' &&
+      !this.world.isPointInInfluence(hand.x, hand.y);
 
     ctx.save();
+    if (outOfReach) {
+      ctx.globalAlpha = 0.52;
+    }
     ctx.translate(hx, drawY);
 
     if (isSlapping) {

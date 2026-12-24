@@ -42,6 +42,7 @@ export class VillagerAISystem {
     this._needPayload = { villager: null, amount: 5 };
     this._disciplePayload = { villager: null, role: null };
     this._buildCompletePayload = { building: null };
+    this._popGrowthTimer = 18;
   }
 
   destroy() {
@@ -368,6 +369,75 @@ export class VillagerAISystem {
     }
 
     this._resolveVillagerSeparation();
+    this._updatePopulationGrowth(dt);
+  }
+
+  spawnVillager(gender, x, y) {
+    const idx = this._nextId++;
+    const v = {
+      id: `vil_${idx}`,
+      entityType: 'villager',
+      gender,
+      spriteKey: gender === 'female' ? 'villager_female' : 'villager_male',
+      x,
+      y,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      angle: 0,
+      scaleX: 0.7,
+      scaleY: 1.3,
+      renderW: 26,
+      renderH: 32,
+      hitRadius: 18,
+      mass: 0.65,
+      grabbed: false,
+      inWater: false,
+      hunger: 20,
+      energy: 86,
+      faith: 60,
+      state: VILLAGER_STATE.IDLE,
+      discipleRole: null,
+      discipleTimer: 0,
+      needIcon: null,
+      thinkTimer: 0.4,
+      actionTimer: 0,
+      targetId: null,
+      targetX: x,
+      targetY: y,
+      facing: 1,
+      walkPhase: idx * 0.9,
+      bobPhase: idx * 0.7,
+    };
+    gameState.village.villagers.push(v);
+    return v;
+  }
+
+  _updatePopulationGrowth(dt) {
+    this._popGrowthTimer -= dt;
+    if (this._popGrowthTimer > 0) return;
+    this._popGrowthTimer = 18;
+
+    const village = gameState.village;
+    const cap = Math.min(village.maxPop || 20, village.housingCap || 8);
+    if (village.villagers.length >= cap) return;
+    if (village.food < 32) return;
+
+    const house = this.world.findBuiltHouse();
+    if (!house) return;
+
+    village.food = Math.max(0, village.food - 14);
+    const gender = village.villagers.length % 2 === 0 ? 'male' : 'female';
+    const v = this.spawnVillager(gender, house.x + (Math.random() - 0.5) * 24, house.y + 26);
+
+    if (this.world.spawnHeart) {
+      this.world.spawnHeart(house.x, house.y - 38);
+    }
+    this.world.spawnSpark(v.x, v.y - 30, '#ffe885');
+    this._needPayload.villager = v;
+    this._needPayload.amount = 5;
+    eventBus.emit('villager:needMet', this._needPayload);
   }
 
   _updateAirbornePhysics(v, dt) {

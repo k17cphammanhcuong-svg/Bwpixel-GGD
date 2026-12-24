@@ -9,8 +9,8 @@ import { gameState } from '../core/gameState.js';
  * - Zero allocations in update().
  */
 
-const BASE_INFLUENCE_RADIUS = 140;
-const MAX_INFLUENCE_RADIUS = 360;
+const BASE_INFLUENCE_RADIUS = 220;
+const MAX_INFLUENCE_RADIUS = 620;
 
 export class BeliefSystem {
   constructor() {

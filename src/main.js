@@ -1,5 +1,6 @@
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from './core/gameState.js';
 import { InputController } from './core/input.js';
+import { AudioSystem } from './core/audio.js';
 import { WorldSystem } from './systems/world.js';
 import { GodHandSystem } from './systems/godHand.js';
 import { BeliefSystem } from './systems/beliefSystem.js';
@@ -9,9 +10,9 @@ import { CreatureAISystem } from './entities/creatureAI.js';
 import { HudUI } from './ui/hud.js';
 
 /**
- * Main entrypoint for BW2-Pixel (Milestone 4 — v0.4-miracles).
- * Initializes Canvas, loads island/building/villager/wolf sprites, binds unified input,
- * and runs a zero-allocation 60 FPS game loop with Unistroke Gesture Miracles.
+ * Main entrypoint for BW2-Pixel (Milestone 6 — v0.6-living-island).
+ * Initializes Canvas with Camera Pan/Zoom, loads island/building/villager/wolf sprites,
+ * binds unified input & single-AudioContext 8-bit SFX, and runs a 60 FPS game loop.
  */
 
 const ASSET_MANIFEST = {
@@ -21,6 +22,11 @@ const ASSET_MANIFEST = {
   shrine: './assets/island/shrine.png',
   granary: './assets/island/granary.png',
   house: './assets/island/house.png',
+  windmill: './assets/island/windmill.png',
+  mine_tunnel: './assets/island/mine_tunnel.png',
+  altar: './assets/island/altar.png',
+  boat: './assets/island/boat.png',
+  wonder: './assets/island/wonder.png',
   villager_male: './assets/villager_male.png',
   villager_female: './assets/villager_female.png',
   snow_wolf: './assets/snow_wolf_master_4frames.webp',
@@ -56,16 +62,12 @@ function resizeCanvas(canvas) {
   canvas.width = Math.max(1, Math.floor(width * dpr));
   canvas.height = Math.max(1, Math.floor(height * dpr));
 
-  const scale = Math.min(width / WORLD_WIDTH, height / WORLD_HEIGHT);
-  const offsetX = (width - WORLD_WIDTH * scale) * 0.5;
-  const offsetY = (height - WORLD_HEIGHT * scale) * 0.5;
-
+  const baseScale = Math.min(width / WORLD_WIDTH, height / WORLD_HEIGHT);
   gameState.viewport.width = width;
   gameState.viewport.height = height;
   gameState.viewport.dpr = dpr;
-  gameState.viewport.scale = scale;
-  gameState.viewport.offsetX = offsetX;
-  gameState.viewport.offsetY = offsetY;
+  gameState.viewport.baseScale = baseScale;
+  gameState.viewport.scale = baseScale * gameState.camera.zoom;
 }
 
 async function bootstrap() {
@@ -79,24 +81,30 @@ async function bootstrap() {
   const onResize = () => resizeCanvas(canvas);
   window.addEventListener('resize', onResize);
 
+  const audioSystem = new AudioSystem();
   const worldSystem = new WorldSystem();
   const villagerSystem = new VillagerAISystem(worldSystem);
   const creatureSystem = new CreatureAISystem(worldSystem);
   const beliefSystem = new BeliefSystem();
   const miracleSystem = new MiracleSystem(worldSystem, beliefSystem);
   const godHandSystem = new GodHandSystem(worldSystem, villagerSystem, creatureSystem, miracleSystem);
-  const hudUI = new HudUI();
+  const hudUI = new HudUI(audioSystem);
   const inputController = new InputController(canvas);
+
+  inputController.setHudTapHandler((sx, sy) => hudUI.handleScreenTap(sx, sy));
 
   worldSystem.setVillagerSystem(villagerSystem);
   worldSystem.setCreatureSystem(creatureSystem);
   worldSystem.setMiracleSystem(miracleSystem);
+
+  audioSystem.init();
   worldSystem.init();
   villagerSystem.init();
   creatureSystem.init();
   beliefSystem.init();
   miracleSystem.init();
   godHandSystem.init();
+  hudUI.init();
 
   await loadAssets(ASSET_MANIFEST);
 
@@ -116,17 +124,22 @@ async function bootstrap() {
     beliefSystem.update(dt);
     hudUI.update(dt);
 
-    // Render world space
-    const { width, height, dpr, scale, offsetX, offsetY } = gameState.viewport;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    // Render world space using Camera Pan & Zoom transform
+    const vp = gameState.viewport;
+    const cam = gameState.camera;
+    const effScale = Math.max(0.01, vp.baseScale * cam.zoom);
+    vp.scale = effScale;
+
+    ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
 
     ctx.fillStyle = '#163b5c';
-    ctx.fillRect(0, 0, width, height);
+    ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
+    ctx.translate(vp.width * 0.5, vp.height * 0.5);
+    ctx.scale(effScale, effScale);
+    ctx.translate(-cam.x, -cam.y);
     ctx.imageSmoothingEnabled = false;
 
     worldSystem.render(ctx);
@@ -145,6 +158,7 @@ async function bootstrap() {
 
   window.__BW2__ = {
     gameState,
+    audioSystem,
     inputController,
     worldSystem,
     villagerSystem,

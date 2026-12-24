@@ -21,7 +21,7 @@ import {
  */
 
 const GRAVITY = 1450;
-const PIXEL_TILE = 4;
+const PIXEL_TILE = 5;
 const DELIVERY_RADIUS = 74;
 const SEASON_STORAGE_KEY = 'bw2_pixel_season_v1';
 
@@ -93,10 +93,14 @@ export class WorldSystem {
     this._landedPayload = { resource: null };
     this._splashPayload = { resource: null };
     this._seasonPayload = { index: 0, name: 'spring', year: 1, moisture: 0.7 };
+    this._passiveBeliefPayload = { villager: null, amount: 2 };
 
     this._seasonSaveTimer = 0;
     this._summerFireTimer = 14;
     this._autumnDropTimer = 16;
+    this._expansionTimer = 12;
+    this._windmillTimer = 8;
+    this._altarTimer = 10;
   }
 
   _applySeasonConfig(s) {
@@ -235,6 +239,20 @@ export class WorldSystem {
     return this.getIslandFactor(x, y) <= 0.96;
   }
 
+  /**
+   * Returns true if world coordinate (x, y) lies inside the Shrine's Influence Ring.
+   */
+  isPointInInfluence(x, y) {
+    const shrine = this.findBuildingByType('shrine');
+    const cx = shrine ? shrine.x : gameState.world.island.cx;
+    const cy = shrine ? shrine.y : gameState.world.island.cy;
+    const rx = (gameState.belief.influenceRadius || 165) + 14;
+    const ry = rx * 0.62;
+    const dx = (x - cx) / rx;
+    const dy = (y - cy) / ry;
+    return dx * dx + dy * dy <= 1.0;
+  }
+
   _buildTerrainCache() {
     const canvas = document.createElement('canvas');
     canvas.width = WORLD_WIDTH;
@@ -301,10 +319,10 @@ export class WorldSystem {
 
   _initWaveSeeds() {
     this.waveSeeds = [];
-    for (let i = 0; i < 28; i++) {
-      const x = ((i * 173) % (WORLD_WIDTH - 40)) + 20;
-      const y = ((i * 97) % (WORLD_HEIGHT - 40)) + 20;
-      if (this.getIslandFactor(x, y) > 1.08) {
+    for (let i = 0; i < 48; i++) {
+      const x = ((i * 227) % (WORLD_WIDTH - 40)) + 20;
+      const y = ((i * 131) % (WORLD_HEIGHT - 40)) + 20;
+      if (this.getIslandFactor(x, y) > 1.06) {
         this.waveSeeds.push({
           x,
           y,
@@ -327,7 +345,7 @@ export class WorldSystem {
         type: 'shrine',
         spriteKey: 'shrine',
         x: cx,
-        y: cy - 14,
+        y: cy - 18,
         renderW: 78,
         renderH: 78,
         radius: 36,
@@ -340,7 +358,7 @@ export class WorldSystem {
         entityType: 'building',
         type: 'granary',
         spriteKey: 'granary',
-        x: cx - 102,
+        x: cx - 108,
         y: cy + 16,
         renderW: 84,
         renderH: 76,
@@ -354,8 +372,8 @@ export class WorldSystem {
         entityType: 'building',
         type: 'house',
         spriteKey: 'house',
-        x: cx + 100,
-        y: cy + 8,
+        x: cx + 104,
+        y: cy + 10,
         renderW: 72,
         renderH: 78,
         radius: 34,
@@ -368,37 +386,73 @@ export class WorldSystem {
         entityType: 'building',
         type: 'house',
         spriteKey: 'house',
-        x: cx + 28,
-        y: cy + 90,
+        x: cx + 32,
+        y: cy + 94,
         renderW: 72,
         renderH: 78,
         radius: 34,
         built: false,
         progress: 25,
         maxProgress: 100,
+      },
+      {
+        id: 'bld_boat',
+        entityType: 'building',
+        type: 'boat',
+        spriteKey: 'boat',
+        x: cx - 125,
+        y: cy + 355,
+        renderW: 72,
+        renderH: 60,
+        radius: 30,
+        built: true,
+        progress: 100,
+        maxProgress: 100,
       }
     );
+
+    this._recomputeHousingCap();
+  }
+
+  _recomputeHousingCap() {
+    const buildings = gameState.world.buildings;
+    let builtHouses = 0;
+    for (let i = 0; i < buildings.length; i++) {
+      if (buildings[i].type === 'house' && buildings[i].built) {
+        builtHouses++;
+      }
+    }
+    gameState.village.housingCap = Math.min(gameState.village.maxPop, Math.max(4, builtHouses * 4 + 4));
   }
 
   _spawnInitialResources() {
     const { cx, cy } = gameState.world.island;
     const placements = [
-      // Oak trees (outer ring around village)
-      { variant: 'oak', x: cx - 215, y: cy - 70 },
-      { variant: 'oak', x: cx - 155, y: cy + 95 },
-      { variant: 'oak', x: cx + 175, y: cy - 80 },
-      { variant: 'oak', x: cx + 215, y: cy + 45 },
-      // Pine trees
-      { variant: 'pine', x: cx - 245, y: cy + 20 },
-      { variant: 'pine', x: cx - 55, y: cy - 130 },
-      { variant: 'pine', x: cx + 95, y: cy - 122 },
-      // Stone boulders / ore clusters
-      { variant: 'stone', x: cx - 165, y: cy - 105 },
-      { variant: 'stone', x: cx + 150, y: cy + 100 },
-      { variant: 'stone', x: cx - 55, y: cy + 125 },
-      // Food bundles (grain/berries that can be dropped into Granary)
-      { variant: 'food', x: cx - 195, y: cy + 32 },
-      { variant: 'food', x: cx + 125, y: cy - 48 },
+      // Near village (inside initial Influence Ring so player can grab right away)
+      { variant: 'oak', x: cx - 175, y: cy - 55 },
+      { variant: 'oak', x: cx + 170, y: cy - 65 },
+      { variant: 'pine', x: cx - 48, y: cy - 118 },
+      { variant: 'stone', x: cx + 145, y: cy + 88 },
+      { variant: 'food', x: cx - 165, y: cy + 68 },
+      { variant: 'food', x: cx + 115, y: cy - 52 },
+      // Western Forest (outer biome — Wolf can fetch or expand Influence Ring to reach!)
+      { variant: 'oak', x: cx - 340, y: cy - 110 },
+      { variant: 'oak', x: cx - 410, y: cy + 25 },
+      { variant: 'oak', x: cx - 295, y: cy + 145 },
+      { variant: 'pine', x: cx - 390, y: cy - 175 },
+      { variant: 'pine', x: cx - 260, y: cy - 210 },
+      { variant: 'pine', x: cx - 445, y: cy + 120 },
+      // Northern Pine Ridge
+      { variant: 'pine', x: cx + 80, y: cy - 235 },
+      { variant: 'oak', x: cx + 225, y: cy - 195 },
+      // Eastern Crystal Quarry
+      { variant: 'stone', x: cx + 335, y: cy - 85 },
+      { variant: 'stone', x: cx + 410, y: cy + 35 },
+      { variant: 'stone', x: cx + 310, y: cy + 150 },
+      { variant: 'stone', x: cx + 210, y: cy + 215 },
+      // Southern Meadow
+      { variant: 'oak', x: cx - 70, y: cy + 225 },
+      { variant: 'food', x: cx + 115, y: cy + 195 },
     ];
 
     const list = gameState.world.resources;
@@ -828,9 +882,123 @@ export class WorldSystem {
     this._updateEffects(dt);
     this._updateSeason(dt);
     this._updateWeather(dt);
+    this._updateVillageExpansion(dt);
 
     // Hard safety clamp
     if (gameState.village.food < 0) gameState.village.food = 0;
+  }
+
+  _countBuildingType(type) {
+    const buildings = gameState.world.buildings;
+    let count = 0;
+    for (let i = 0; i < buildings.length; i++) {
+      if (buildings[i].type === type) count++;
+    }
+    return count;
+  }
+
+  _findOpenBuildSpot(cx, cy, maxR) {
+    const buildings = gameState.world.buildings;
+    for (let attempt = 0; attempt < 18; attempt++) {
+      const angle = (attempt * 1.15) + (buildings.length * 0.7);
+      const dist = 115 + (attempt % 4) * 42;
+      if (dist > maxR) continue;
+      const x = cx + Math.cos(angle) * dist;
+      const y = cy + Math.sin(angle) * dist * 0.62;
+      if (!this.isPointOnIsland(x, y)) continue;
+      if (!this.isPointInInfluence(x, y)) continue;
+
+      let clear = true;
+      for (let i = 0; i < buildings.length; i++) {
+        if (Math.hypot(x - buildings[i].x, y - buildings[i].y) < 92) {
+          clear = false;
+          break;
+        }
+      }
+      if (clear) return { x, y };
+    }
+    return null;
+  }
+
+  _updateVillageExpansion(dt) {
+    this._recomputeHousingCap();
+
+    // Passive Windmill food production
+    const windmill = this.findBuildingByType('windmill');
+    if (windmill && windmill.built) {
+      this._windmillTimer -= dt;
+      if (this._windmillTimer <= 0) {
+        this._windmillTimer = 8.5;
+        const mult = gameState.season ? gameState.season.harvestMult : 1.0;
+        const gain = Math.max(1, Math.round(4 * mult));
+        gameState.village.food += gain;
+        this.spawnSpark(windmill.x, windmill.y - 48, '#ffd54f');
+      }
+    }
+
+    // Passive Altar Belief pulse
+    const altar = this.findBuildingByType('altar');
+    if (altar && altar.built) {
+      this._altarTimer -= dt;
+      if (this._altarTimer <= 0) {
+        this._altarTimer = 10.5;
+        this.spawnSpark(altar.x, altar.y - 44, '#80f5ff');
+        eventBus.emit('villager:pray', this._passiveBeliefPayload);
+      }
+    }
+
+    // Check organic village expansion every 12s if no unfinished site exists
+    this._expansionTimer -= dt;
+    if (this._expansionTimer > 0) return;
+    this._expansionTimer = 12;
+
+    if (this.findUnfinishedBuilding()) return;
+    if (gameState.world.buildings.length >= 11) return;
+
+    const v = gameState.village;
+    if (v.wood < 24 || v.stone < 10) return;
+
+    const houses = this._countBuildingType('house');
+    let nextDef = null;
+
+    if (this._countBuildingType('windmill') === 0) {
+      nextDef = { type: 'windmill', spriteKey: 'windmill', w: 78, h: 86, r: 36 };
+    } else if (v.villagers.length >= v.housingCap - 1 && houses < 4) {
+      nextDef = { type: 'house', spriteKey: 'house', w: 72, h: 78, r: 34 };
+    } else if (this._countBuildingType('mine_tunnel') === 0 && houses >= 2) {
+      nextDef = { type: 'mine_tunnel', spriteKey: 'mine_tunnel', w: 80, h: 72, r: 36 };
+    } else if (this._countBuildingType('altar') === 0 && gameState.belief.totalBelief >= 110) {
+      nextDef = { type: 'altar', spriteKey: 'altar', w: 78, h: 80, r: 36 };
+    } else if (this._countBuildingType('wonder') === 0 && gameState.belief.totalBelief >= 220 && houses >= 3) {
+      nextDef = { type: 'wonder', spriteKey: 'wonder', w: 88, h: 92, r: 40 };
+    }
+
+    if (!nextDef) return;
+
+    const shrine = this.findBuildingByType('shrine');
+    const cx = shrine ? shrine.x : gameState.world.island.cx;
+    const cy = shrine ? shrine.y : gameState.world.island.cy;
+    const spot = this._findOpenBuildSpot(cx, cy, Math.max(180, gameState.belief.influenceRadius - 40));
+    if (!spot) return;
+
+    v.wood = Math.max(0, v.wood - 20);
+    v.stone = Math.max(0, v.stone - 10);
+
+    gameState.world.buildings.push({
+      id: `bld_${nextDef.type}_${this._nextId++}`,
+      entityType: 'building',
+      type: nextDef.type,
+      spriteKey: nextDef.spriteKey,
+      x: spot.x,
+      y: spot.y,
+      renderW: nextDef.w,
+      renderH: nextDef.h,
+      radius: nextDef.r,
+      built: false,
+      progress: 10,
+      maxProgress: 100,
+    });
+    this.spawnDust(spot.x, spot.y, 8, '#fff2a6');
   }
 
   _updateSeason(dt) {
