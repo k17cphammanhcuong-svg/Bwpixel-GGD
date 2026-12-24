@@ -27,7 +27,7 @@ const WALK_SPEED = 46;
 const FLEE_SPEED = 84;
 const ARRIVE_DIST = 26;
 const DISCIPLE_RADIUS = 88;
-const DISCIPLE_DURATION = 22;
+const DISCIPLE_DURATION = 120;
 
 export class VillagerAISystem {
   /**
@@ -330,7 +330,34 @@ export class VillagerAISystem {
           gameState.season &&
           gameState.season.name === 'summer' &&
           gameState.season.moisture < 0.4;
-        const drain = isDrought ? baseDrain * 1.2 : baseDrain;
+        let drain = isDrought ? baseDrain * 1.2 : baseDrain;
+
+        // Social & emotional reaction to the White Wolf's Good/Evil alignment
+        const wolf = gameState.creature;
+        if (wolf) {
+          const wdx = v.x - wolf.x;
+          const wdy = v.y - wolf.y;
+          const wDist = Math.hypot(wdx, wdy);
+          if (wDist <= 145) {
+            const align = gameState.belief.alignment;
+            if (align >= 25) {
+              v.faith = Math.min(100, v.faith + dt * 1.4);
+            } else if (align <= -25) {
+              drain *= 1.15;
+              if (wDist < 54 && wDist > 1) {
+                const nx = wdx / wDist;
+                const ny = wdy / wDist;
+                const sx = v.x + nx * 24 * dt;
+                const sy = v.y + ny * 24 * dt;
+                if (this.world.isPointOnIsland(sx, sy)) {
+                  v.x = sx;
+                  v.y = sy;
+                }
+              }
+            }
+          }
+        }
+
         v.energy = Math.max(0, v.energy - dt * drain);
       }
 
@@ -704,6 +731,13 @@ export class VillagerAISystem {
     }
 
     if (nextState === VILLAGER_STATE.GATHER_STONE) {
+      const mine = this.world.findBuildingByType('mine_tunnel');
+      if (mine && mine.built) {
+        v.targetId = mine.id;
+        v.targetX = mine.x + (v.x < mine.x ? -26 : 26);
+        v.targetY = mine.y + 16;
+        return;
+      }
       const rock = this.world.findNearestResource(v.x, v.y, 'stone');
       if (rock) {
         v.targetId = rock.id;
@@ -715,17 +749,43 @@ export class VillagerAISystem {
       return;
     }
 
-    // Default: Pray at Shrine
+    // Default: Pray at Wonder (if built & alternating) or Shrine
+    const wonder = this.world.findBuildingByType('wonder');
     const shrine = this.world.findBuildingByType('shrine');
-    if (shrine) {
-      const angle = (parseInt(v.id.slice(4), 10) || 1) * 1.15;
-      v.targetId = shrine.id;
-      v.targetX = shrine.x + Math.cos(angle) * 42;
-      v.targetY = shrine.y + 18 + Math.sin(angle) * 20;
+    const idNum = parseInt(v.id.slice(4), 10) || 1;
+    const altarTarget = wonder && wonder.built && idNum % 2 === 0 ? wonder : shrine;
+    if (altarTarget) {
+      const angle = idNum * 1.15;
+      v.targetId = altarTarget.id;
+      v.targetX = altarTarget.x + Math.cos(angle) * 44;
+      v.targetY = altarTarget.y + 18 + Math.sin(angle) * 20;
     }
   }
 
+  _isResourceTargetValid(id) {
+    if (!id) return false;
+    // Allow built mine_tunnel building targets
+    if (id.startsWith('bld_')) return true;
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.id === id) {
+        return !r.grabbed && !r.inWater && !r.burning;
+      }
+    }
+    return false;
+  }
+
   _executeState(v, dt) {
+    // Re-target immediately if a tree/stone was grabbed, burned, or moved into water
+    if (
+      (v.state === VILLAGER_STATE.GATHER_WOOD || v.state === VILLAGER_STATE.GATHER_STONE) &&
+      !this._isResourceTargetValid(v.targetId)
+    ) {
+      this._enterState(v, v.state);
+      return;
+    }
+
     const dx = v.targetX - v.x;
     const dy = v.targetY - v.y;
     const dist = Math.hypot(dx, dy);
@@ -763,7 +823,13 @@ export class VillagerAISystem {
     }
 
     // Arrived at target — perform action!
-    v.actionTimer += dt;
+    // Evil Wolf nearby makes villagers work 25% faster out of fear
+    const wolf = gameState.creature;
+    const intimidated =
+      wolf &&
+      gameState.belief.alignment <= -25 &&
+      Math.hypot(v.x - wolf.x, v.y - wolf.y) <= 150;
+    v.actionTimer += intimidated ? dt * 1.25 : dt;
 
     if (v.state === VILLAGER_STATE.EAT) {
       if (v.actionTimer >= 1.6) {
@@ -791,7 +857,14 @@ export class VillagerAISystem {
     }
 
     if (v.state === VILLAGER_STATE.SLEEP) {
-      // Resting gently until energy recovers
+      // Warming by a Winter campfire also generates gratitude prayers!
+      if (v.targetId === 'campfire' && v.actionTimer >= 3.6) {
+        v.actionTimer = 0;
+        this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
+        this._prayPayload.villager = v;
+        this._prayPayload.amount = 2;
+        eventBus.emit('villager:pray', this._prayPayload);
+      }
       if (v.energy >= 88) {
         this._needPayload.villager = v;
         this._needPayload.amount = 3;
@@ -802,11 +875,15 @@ export class VillagerAISystem {
     }
 
     if (v.state === VILLAGER_STATE.GATHER_WOOD || v.state === VILLAGER_STATE.GATHER_STONE) {
-      // Chopping / mining motion scaled by seasonal harvestMult
+      // Chopping / mining motion scaled by seasonal harvestMult + 35% Disciple bonus
       v.walkPhase += dt * 11;
-      if (v.actionTimer >= 2.6) {
+      const isDisciple =
+        v.discipleTimer > 0 &&
+        ((v.state === VILLAGER_STATE.GATHER_WOOD && v.discipleRole === 'wood') ||
+          (v.state === VILLAGER_STATE.GATHER_STONE && v.discipleRole === 'stone'));
+      if (v.actionTimer >= (isDisciple ? 2.1 : 2.6)) {
         v.actionTimer = 0;
-        const harvestMult = gameState.season ? gameState.season.harvestMult : 1.0;
+        const harvestMult = (gameState.season ? gameState.season.harvestMult : 1.0) * (isDisciple ? 1.35 : 1.0);
         if (v.state === VILLAGER_STATE.GATHER_WOOD) {
           gameState.village.wood += Math.max(1, Math.round(6 * harvestMult));
           this.world.spawnDust(v.targetX, v.targetY - 6, 4, '#c8a96e');
@@ -827,12 +904,14 @@ export class VillagerAISystem {
         return;
       }
       v.walkPhase += dt * 10;
-      if (v.actionTimer >= 1.8) {
+      const isBuilder = v.discipleTimer > 0 && v.discipleRole === 'build';
+      if (v.actionTimer >= (isBuilder ? 1.45 : 1.8)) {
         v.actionTimer = 0;
         if (gameState.village.wood >= 2) {
           gameState.village.wood -= 2;
         }
-        site.progress = Math.min(site.maxProgress, site.progress + 8);
+        const gain = isBuilder ? 11 : 8;
+        site.progress = Math.min(site.maxProgress, site.progress + gain);
         this.world.spawnDust(site.x, site.y - 8, 4, '#ebd79e');
 
         if (site.progress >= site.maxProgress && !site.built) {
@@ -851,8 +930,9 @@ export class VillagerAISystem {
     if (v.state === VILLAGER_STATE.PRAY) {
       if (v.actionTimer >= 4.2) {
         v.actionTimer = 0;
-        const beliefGain = 1 + Math.round((v.faith / 100) * 2);
-        this.world.spawnSpark(v.x, v.y - 34, '#80f5ff');
+        const wonderBonus = v.targetId && v.targetId.startsWith('bld_wonder') ? 1 : 0;
+        const beliefGain = 1 + wonderBonus + Math.round((v.faith / 100) * 2);
+        this.world.spawnSpark(v.x, v.y - 34, wonderBonus ? '#ffe885' : '#80f5ff');
         this._prayPayload.villager = v;
         this._prayPayload.amount = beliefGain;
         eventBus.emit('villager:pray', this._prayPayload);

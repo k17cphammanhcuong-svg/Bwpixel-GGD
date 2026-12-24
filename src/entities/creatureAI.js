@@ -2,17 +2,20 @@ import { eventBus } from '../core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
 
 /**
- * Creature AI System — White Wolf (Milestone 3 — v0.3-creature).
- * - Roams freely on the island and selects autonomous actions via a
- *   reinforcement-learned behavior weight table (`weights`).
- * - Remembers `lastAction` for 10 seconds so Pet (reward) and Slap (punish)
- *   directly reinforce or suppress that behavior.
- * - Strictly NO Level, EXP, ATK/DEF, or skill buttons (per GDD.md NON-GOALS).
+ * Creature AI System — White Wolf (Milestone 7 — v0.7-living-ai).
+ * - Organic biological growth (`growth`: 0.72 -> 1.45) driven by feeding, care, and seasons
+ *   (strictly NO RPG Level/EXP/ATK/DEF per GDD.md NON-GOALS).
+ * - Autonomous weighted-roulette behavior table:
+ *   `help_gather`, `help_build` (Row 6), `entertain`, `steal_food`, `scare_villager`,
+ *   plus stamina-driven `sleep` (Row 5 cols 4..7) and God Hand direct feeding!
+ * - Time-decay reinforcement learning (`MEMORY_WINDOW = 10s`, `BASE_REWARD = +18`, `BASE_PUNISH = -22`)
+ *   + observational learning when watching the player's actions.
  * - Zero allocations inside update() and renderCreature().
  */
 
 export const CREATURE_ACTION = Object.freeze({
   HELP_GATHER: 'help_gather',
+  HELP_BUILD: 'help_build',
   ENTERTAIN: 'entertain',
   STEAL_FOOD: 'steal_food',
   SCARE_VILLAGER: 'scare_villager',
@@ -20,6 +23,7 @@ export const CREATURE_ACTION = Object.freeze({
 
 const ACTION_KEYS = [
   CREATURE_ACTION.HELP_GATHER,
+  CREATURE_ACTION.HELP_BUILD,
   CREATURE_ACTION.ENTERTAIN,
   CREATURE_ACTION.STEAL_FOOD,
   CREATURE_ACTION.SCARE_VILLAGER,
@@ -33,13 +37,18 @@ const MAX_WEIGHT = 100;
 const MEMORY_WINDOW = 10.0;
 const BASE_REWARD = 18;
 const BASE_PUNISH = -22;
+const MIN_GROWTH = 0.72;
+const MAX_GROWTH = 1.45;
+const INITIAL_GROWTH = 0.76;
 const WEIGHTS_STORAGE_KEY = 'bw2_pixel_creature_weights_v1';
+const META_STORAGE_KEY = 'bw2_pixel_creature_meta_v1';
 
 const DEFAULT_WEIGHTS = Object.freeze({
-  help_gather: 30,
-  entertain: 25,
-  steal_food: 22,
-  scare_villager: 23,
+  help_gather: 28,
+  help_build: 20,
+  entertain: 22,
+  steal_food: 16,
+  scare_villager: 16,
 });
 
 export class CreatureAISystem {
@@ -50,21 +59,27 @@ export class CreatureAISystem {
     this.world = worldSystem;
 
     // Pre-allocated buffers & event payloads (zero GC in update loop)
-    this._contextWeights = [0, 0, 0, 0];
+    this._contextWeights = [0, 0, 0, 0, 0];
     this._alignPayload = { delta: 0, reason: '' };
     this._scarePayload = { x: 0, y: 0, radius: 135 };
     this._needPayload = { villager: null, amount: 4 };
     this._learnedPayload = { action: null, delta: 0, newWeight: 0, decay: 0 };
     this._confusedPayload = { reason: 'memory_expired', x: 0, y: 0 };
+    this._buildCompletePayload = { building: null };
 
     this._onPetted = this._onPetted.bind(this);
     this._onSlapped = this._onSlapped.bind(this);
     this._onMiracleCast = this._onMiracleCast.bind(this);
+    this._onResourceLanded = this._onResourceLanded.bind(this);
+    this._onResourceDelivered = this._onResourceDelivered.bind(this);
+    this._onGodHandThrow = this._onGodHandThrow.bind(this);
+    this._onSeasonChanged = this._onSeasonChanged.bind(this);
   }
 
   _loadWeights() {
     const weights = {
       help_gather: DEFAULT_WEIGHTS.help_gather,
+      help_build: DEFAULT_WEIGHTS.help_build,
       entertain: DEFAULT_WEIGHTS.entertain,
       steal_food: DEFAULT_WEIGHTS.steal_food,
       scare_villager: DEFAULT_WEIGHTS.scare_villager,
@@ -100,9 +115,49 @@ export class CreatureAISystem {
     }
   }
 
+  _loadGrowth() {
+    try {
+      if (typeof localStorage === 'undefined') return INITIAL_GROWTH;
+      const raw = localStorage.getItem(META_STORAGE_KEY);
+      if (!raw) return INITIAL_GROWTH;
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.growth === 'number' && Number.isFinite(parsed.growth)) {
+        return Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, parsed.growth));
+      }
+    } catch {
+      // Ignore
+    }
+    return INITIAL_GROWTH;
+  }
+
+  _saveGrowth(growth) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(
+        META_STORAGE_KEY,
+        JSON.stringify({ growth: Math.round(growth * 1000) / 1000 })
+      );
+    } catch {
+      // Ignore
+    }
+  }
+
+  _addGrowth(c, amount) {
+    if (!c || amount <= 0) return;
+    const next = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, c.growth + amount));
+    if (next > c.growth + 0.0005) {
+      c.growth = next;
+      c.renderW = Math.round(104 * c.growth);
+      c.renderH = Math.round(70 * c.growth);
+      c.hitRadius = Math.round(36 * c.growth);
+      this._saveGrowth(c.growth);
+    }
+  }
+
   init() {
     const { cx, cy } = gameState.world.island;
     const initialWeights = this._loadWeights();
+    const initialGrowth = this._loadGrowth();
 
     gameState.creature = {
       id: 'wolf_white',
@@ -115,10 +170,12 @@ export class CreatureAISystem {
       vy: 0,
       scaleX: 1,
       scaleY: 1,
-      renderW: 104,
-      renderH: 70,
-      hitRadius: 36,
+      growth: initialGrowth,
+      renderW: Math.round(104 * initialGrowth),
+      renderH: Math.round(70 * initialGrowth),
+      hitRadius: Math.round(36 * initialGrowth),
       grabbed: false,
+      stamina: 85,
       // Facing direction: 'down' | 'up' | 'right' | 'left'
       facingDir: 'down',
       animRow: 0,
@@ -129,7 +186,7 @@ export class CreatureAISystem {
       weights: initialWeights,
       // Active & remembered action
       currentAction: null,
-      phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid'
+      phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid' | 'sleep' | 'eat_fed'
       lastAction: null,
       lastActionTimer: 0,
       carryingKind: null, // 'wood' | 'food' | null
@@ -151,6 +208,10 @@ export class CreatureAISystem {
       eventBus.on('CREATURE_PETTED', this._onPetted),
       eventBus.on('CREATURE_SLAPPED', this._onSlapped),
       eventBus.on('MIRACLE_CAST', this._onMiracleCast),
+      eventBus.on('world:resourceLanded', this._onResourceLanded),
+      eventBus.on('village:resourceDelivered', this._onResourceDelivered),
+      eventBus.on('godhand:throw', this._onGodHandThrow),
+      eventBus.on('SEASON_CHANGED', this._onSeasonChanged),
     ];
   }
 
@@ -160,6 +221,80 @@ export class CreatureAISystem {
       this._unsubs[i]();
     }
     this._unsubs.length = 0;
+  }
+
+  _observeWeightNudge(c, action, delta) {
+    if (!c || c.weights[action] === undefined) return;
+    c.weights[action] = Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, c.weights[action] + delta));
+    this._saveWeights(c.weights);
+    c.learnSign = delta > 0 ? '+' : '-';
+    c.learnSignTimer = 1.2;
+  }
+
+  _onSeasonChanged() {
+    const c = gameState.creature;
+    if (!c) return;
+    // Steady biological growth across seasons
+    this._addGrowth(c, 0.045);
+  }
+
+  /**
+   * Direct God Hand feeding: dropping a food bundle near the Wolf lets him eat,
+   * grow larger, recover stamina, and reduces his urge to steal from the Granary.
+   */
+  _onResourceLanded(payload) {
+    const c = gameState.creature;
+    if (!c || !payload || !payload.resource) return;
+    const r = payload.resource;
+    if (r.kind !== 'food' || r.grabbed || r.inWater) return;
+    if (c.phase === 'stunned' || c.phase === 'afraid') return;
+
+    if (Math.hypot(r.x - c.x, r.y - c.y) <= Math.max(95, c.hitRadius * 2.4)) {
+      if (this.world._relocateResourceToOutskirts) {
+        this.world._relocateResourceToOutskirts(r);
+      }
+      c.phase = 'eat_fed';
+      c.currentAction = null;
+      c.carryingKind = null;
+      c.stateTimer = 2.4;
+      c.stamina = Math.min(100, c.stamina + 28);
+      c.happyTimer = 1.6;
+      c.scaleX = 1.16;
+      c.scaleY = 0.88;
+
+      // Growing bigger from being well-fed + less likely to steal from village
+      this._addGrowth(c, 0.08);
+      this._observeWeightNudge(c, CREATURE_ACTION.STEAL_FOOD, -6);
+
+      this.world.spawnHeart(c.x, c.y - c.renderH);
+      this.world.spawnSpark(c.x + 12, c.y - c.renderH + 8, '#ffe885');
+      this._emitAlignment(4, 'feed_creature');
+    }
+  }
+
+  /**
+   * Observational Learning: watching the player deliver resources teaches helpfulness.
+   */
+  _onResourceDelivered(payload) {
+    const c = gameState.creature;
+    if (!c || !payload || c.phase === 'stunned' || c.phase === 'sleep') return;
+    if (Math.hypot(c.x - payload.x, c.y - payload.y) <= 280) {
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 3);
+      if (this.world.findUnfinishedBuilding()) {
+        this._observeWeightNudge(c, CREATURE_ACTION.HELP_BUILD, 4);
+      }
+    }
+  }
+
+  /**
+   * Observational Learning: watching the player throw a villager teaches intimidation.
+   */
+  _onGodHandThrow(payload) {
+    const c = gameState.creature;
+    if (!c || !payload || payload.targetType !== 'villager' || !payload.target) return;
+    if (Math.hypot(c.x - payload.target.x, c.y - payload.target.y) <= 320) {
+      this._observeWeightNudge(c, CREATURE_ACTION.SCARE_VILLAGER, 5);
+    }
   }
 
   _onMiracleCast(payload) {
@@ -184,6 +319,7 @@ export class CreatureAISystem {
       c.feedbackTimer = 2.2;
       c.scaleX = 0.88;
       c.scaleY = 1.14;
+      this._observeWeightNudge(c, CREATURE_ACTION.SCARE_VILLAGER, 4);
     } else if ((payload.type === 'rain' || payload.type === 'food') && dist <= 320) {
       c.phase = 'curious';
       c.currentAction = null;
@@ -195,6 +331,7 @@ export class CreatureAISystem {
       c.feedbackType = 'curious';
       c.feedbackTimer = 2.4;
       this.world.spawnSpark(c.x, c.y - c.renderH, '#80f5ff');
+      this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 3);
     }
   }
 
@@ -207,7 +344,11 @@ export class CreatureAISystem {
   }
 
   _isGoodAction(action) {
-    return action === CREATURE_ACTION.HELP_GATHER || action === CREATURE_ACTION.ENTERTAIN;
+    return (
+      action === CREATURE_ACTION.HELP_GATHER ||
+      action === CREATURE_ACTION.HELP_BUILD ||
+      action === CREATURE_ACTION.ENTERTAIN
+    );
   }
 
   _isEvilAction(action) {
@@ -265,7 +406,7 @@ export class CreatureAISystem {
         c.feedbackType = 'pet';
         c.feedbackTimer = 1.6;
       }
-    } else if (c.phase !== 'stunned') {
+    } else if (c.phase !== 'stunned' && c.phase !== 'sleep') {
       this._emitConfused(c);
     }
 
@@ -273,9 +414,9 @@ export class CreatureAISystem {
       c.happyTimer = 1.5;
       c.scaleX = 1.14;
       c.scaleY = 0.88;
+      this._addGrowth(c, 0.014);
     }
 
-    // Spawn pixel hearts & golden sparkles
     this.world.spawnHeart(c.x - 10, c.y - c.renderH + 4);
     this.world.spawnHeart(c.x + 12, c.y - c.renderH - 2);
     this.world.spawnSpark(c.x, c.y - c.renderH - 8, '#ffe885');
@@ -293,6 +434,7 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c) return;
 
+    const wasSleeping = c.phase === 'sleep';
     const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
     const rememberedAction = hasMemory ? c.lastAction : null;
 
@@ -302,7 +444,6 @@ export class CreatureAISystem {
       this._emitConfused(c);
     }
 
-    // Interrupt current behavior into brief confused/stunned state
     c.phase = 'stunned';
     c.currentAction = null;
     c.actionDone = false;
@@ -313,7 +454,6 @@ export class CreatureAISystem {
     c.scaleX = 0.84;
     c.scaleY = 1.16;
 
-    // Slight knockback along swipe direction if provided
     if (payload && payload.vx) {
       const dir = payload.vx >= 0 ? 1 : -1;
       const nx = c.x + dir * 18;
@@ -326,10 +466,10 @@ export class CreatureAISystem {
     this.world.spawnStar(c.x + 12, c.y - c.renderH + 4);
     this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
 
-    if (this._isEvilAction(rememberedAction)) {
+    if (!wasSleeping && this._isEvilAction(rememberedAction)) {
       this._emitAlignment(3, 'slap_evil_discipline');
     } else {
-      this._emitAlignment(-10, 'slap_cruel');
+      this._emitAlignment(-10, wasSleeping ? 'slap_sleeping' : 'slap_cruel');
     }
   }
 
@@ -352,6 +492,9 @@ export class CreatureAISystem {
 
       if (key === CREATURE_ACTION.HELP_GATHER) {
         if (village.wood < 15 || village.food < 25 || hasUnfinished) mult = 1.45;
+      } else if (key === CREATURE_ACTION.HELP_BUILD) {
+        if (!hasUnfinished) mult = 0.0;
+        else if (alignment >= 10) mult = 1.5;
       } else if (key === CREATURE_ACTION.ENTERTAIN) {
         if (!hasVillagers) mult = 0.15;
         else if (alignment >= 20) mult = 1.3;
@@ -366,10 +509,12 @@ export class CreatureAISystem {
         else if (alignment <= -20) mult = 1.45;
       }
 
-      const val = Math.max(1, w[key] * mult);
+      const val = mult <= 0 ? 0 : Math.max(1, w[key] * mult);
       cw[i] = val;
       total += val;
     }
+
+    if (total <= 0) return CREATURE_ACTION.HELP_GATHER;
 
     let roll = Math.random() * total;
     for (let i = 0; i < ACTION_KEYS.length; i++) {
@@ -379,7 +524,49 @@ export class CreatureAISystem {
     return CREATURE_ACTION.HELP_GATHER;
   }
 
+  /**
+   * Prefers resources outside the Influence Ring so the Wolf acts as an extended hand.
+   */
+  _findGatherTarget(c) {
+    const resources = gameState.world.resources;
+    let outerBest = null;
+    let outerDist = Infinity;
+    let anyBest = null;
+    let anyDist = Infinity;
+
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.grabbed || r.inWater || r.burning) continue;
+      if (r.kind !== 'wood' && r.kind !== 'food') continue;
+      const d = Math.hypot(r.x - c.x, r.y - c.y);
+      if (d < anyDist) {
+        anyDist = d;
+        anyBest = r;
+      }
+      if (this.world.isPointInInfluence && !this.world.isPointInInfluence(r.x, r.y)) {
+        if (d < outerDist) {
+          outerDist = d;
+          outerBest = r;
+        }
+      }
+    }
+
+    return outerBest || anyBest;
+  }
+
   _beginNextDecision(c) {
+    // Nap when tired (uses Row 5 cols 4..7 sleeping sprite!)
+    if (c.stamina <= 24) {
+      const shrine = this.world.findBuildingByType('shrine');
+      c.phase = 'sleep';
+      c.currentAction = null;
+      c.carryingKind = null;
+      c.targetX = shrine ? shrine.x + 56 : c.x;
+      c.targetY = shrine ? shrine.y + 34 : c.y;
+      c.stateTimer = 6.5;
+      return;
+    }
+
     const action = this._pickWeightedAction();
     c.currentAction = action;
     c.lastAction = action;
@@ -388,15 +575,25 @@ export class CreatureAISystem {
     c.carryingKind = null;
 
     if (action === CREATURE_ACTION.HELP_GATHER) {
-      const res =
-        this.world.findNearestResource(c.x, c.y, 'wood') ||
-        this.world.findNearestResource(c.x, c.y, 'food');
+      const res = this._findGatherTarget(c);
       if (res) {
         c.phase = 'approach';
         c.targetId = res.id;
         c.targetX = res.x;
         c.targetY = res.y + 10;
-        c.stateTimer = 8.0;
+        c.stateTimer = 10.0;
+        return;
+      }
+    }
+
+    if (action === CREATURE_ACTION.HELP_BUILD) {
+      const site = this.world.findUnfinishedBuilding();
+      if (site) {
+        c.phase = 'approach';
+        c.targetId = site.id;
+        c.targetX = site.x + (c.x < site.x ? -38 : 38);
+        c.targetY = site.y + 16;
+        c.stateTimer = 9.0;
         return;
       }
     }
@@ -425,14 +622,13 @@ export class CreatureAISystem {
       }
     }
 
-    // Fallback: free island wander
     this._enterWander(c);
   }
 
   _enterWander(c) {
     const { cx, cy, rx, ry } = gameState.world.island;
     const angle = Math.random() * Math.PI * 2;
-    const dist = 0.25 + Math.random() * 0.45;
+    const dist = 0.25 + Math.random() * 0.5;
     c.phase = 'wander';
     c.currentAction = null;
     c.targetX = cx + Math.cos(angle) * rx * dist;
@@ -459,34 +655,33 @@ export class CreatureAISystem {
     const dx = tx - c.x;
     const dy = ty - c.y;
     const dist = Math.hypot(dx, dy);
-    if (dist <= 20) return true;
+    if (dist <= 22) return true;
 
+    // Larger wolves stride slightly heavier yet steady
+    const sizeSpeed = speed * (1.08 - (c.growth - MIN_GROWTH) * 0.16);
     const nx = dx / dist;
     const ny = dy / dist;
-    const nextX = c.x + nx * speed * dt;
-    const nextY = c.y + ny * speed * dt;
+    const nextX = c.x + nx * sizeSpeed * dt;
+    const nextY = c.y + ny * sizeSpeed * dt;
 
     if (this.world.isPointOnIsland(nextX, nextY)) {
       c.x = nextX;
       c.y = nextY;
     } else {
-      // Nudge back toward island center if approaching shoreline
       const { cx, cy } = gameState.world.island;
       const ix = cx - c.x;
       const iy = cy - c.y;
       const ilen = Math.hypot(ix, iy) || 1;
-      c.x += (ix / ilen) * speed * dt;
-      c.y += (iy / ilen) * speed * dt;
+      c.x += (ix / ilen) * sizeSpeed * dt;
+      c.y += (iy / ilen) * sizeSpeed * dt;
     }
 
-    // Determine 4-way facing for sprite sheet walk row
     if (Math.abs(nx) > Math.abs(ny)) {
       c.facingDir = nx >= 0 ? 'right' : 'left';
     } else {
       c.facingDir = ny >= 0 ? 'down' : 'up';
     }
 
-    // Clamp to world bounds
     if (c.x < 36) c.x = 36;
     else if (c.x > WORLD_WIDTH - 36) c.x = WORLD_WIDTH - 36;
     if (c.y < 40) c.y = 40;
@@ -499,7 +694,6 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c) return;
 
-    // Recover squash/stretch
     c.scaleX += (1 - c.scaleX) * Math.min(1, dt * 10);
     c.scaleY += (1 - c.scaleY) * Math.min(1, dt * 10);
 
@@ -511,6 +705,13 @@ export class CreatureAISystem {
     if (c.learnSignTimer > 0) {
       c.learnSignTimer = Math.max(0, c.learnSignTimer - dt);
       if (c.learnSignTimer === 0) c.learnSign = null;
+    }
+
+    // Stamina drain / recovery
+    if (c.phase === 'sleep') {
+      c.stamina = Math.min(100, c.stamina + dt * 12);
+    } else {
+      c.stamina = Math.max(0, c.stamina - dt * 1.15);
     }
 
     // Decay lastAction memory (keeps memory alive for 10s after action)
@@ -525,7 +726,7 @@ export class CreatureAISystem {
     // Stunned state (after Slap)
     if (c.phase === 'stunned') {
       c.stunTimer -= dt;
-      this._setAnim(c, 4, 0, dt, 6.5); // Confused '?' frames (Row 4, cols 0..3)
+      this._setAnim(c, 4, 0, dt, 6.5);
       if (c.stunTimer <= 0) {
         this._enterWander(c);
       }
@@ -533,6 +734,24 @@ export class CreatureAISystem {
     }
 
     c.stateTimer -= dt;
+
+    // Sleep state (Row 5, cols 4..7)
+    if (c.phase === 'sleep') {
+      this._setAnim(c, 5, 4, dt, 3.2);
+      if (c.stamina >= 90 || c.stateTimer <= 0) {
+        this._enterWander(c);
+      }
+      return;
+    }
+
+    // Eating food dropped by God Hand (Row 5, cols 0..3)
+    if (c.phase === 'eat_fed') {
+      this._setAnim(c, 5, 0, dt, 6.5);
+      if (c.stateTimer <= 0) {
+        this._enterWander(c);
+      }
+      return;
+    }
 
     if (c.phase === 'afraid') {
       this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.45);
@@ -546,7 +765,7 @@ export class CreatureAISystem {
     if (c.phase === 'curious') {
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.9);
       if (arrived) {
-        this._setAnim(c, 4, 0, dt, 4.5); // Curious '?' look
+        this._setAnim(c, 4, 0, dt, 4.5);
       } else {
         this._setWalkAnim(c, dt, 8.5);
       }
@@ -566,7 +785,6 @@ export class CreatureAISystem {
     }
 
     if (c.phase === 'approach') {
-      // Track moving villager if targeting one
       if (
         c.currentAction === CREATURE_ACTION.ENTERTAIN ||
         c.currentAction === CREATURE_ACTION.SCARE_VILLAGER
@@ -583,16 +801,14 @@ export class CreatureAISystem {
 
       if (arrived) {
         if (c.currentAction === CREATURE_ACTION.HELP_GATHER) {
-          // Picked up resource -> carry to Granary
           const granary = this.world.findBuildingByType('granary');
           c.carryingKind = 'wood';
           c.phase = 'carry';
           c.targetX = granary ? granary.x + 24 : gameState.world.island.cx;
           c.targetY = granary ? granary.y + 22 : gameState.world.island.cy;
-          c.stateTimer = 8.0;
+          c.stateTimer = 10.0;
           this.world.spawnDust(c.x, c.y, 4, '#d4a373');
         } else {
-          // Begin performing entertain / steal_food / scare_villager
           c.phase = 'perform';
           c.stateTimer = 2.6;
           c.actionDone = false;
@@ -609,12 +825,13 @@ export class CreatureAISystem {
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.92);
       this._setWalkAnim(c, dt, 8.5);
       if (arrived || c.stateTimer <= 0) {
-        // Deposit into Granary to help villagers!
         c.carryingKind = null;
-        gameState.village.wood += 12;
-        gameState.village.food += 10;
+        const carryScale = c.growth >= 1.2 ? 1.5 : 1.0;
+        gameState.village.wood += Math.round(12 * carryScale);
+        gameState.village.food += Math.round(10 * carryScale);
         c.lastAction = CREATURE_ACTION.HELP_GATHER;
         c.lastActionTimer = MEMORY_WINDOW;
+        this._addGrowth(c, 0.012);
 
         this.world.spawnSpark(c.x, c.y - 44, '#ffe885');
         this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
@@ -630,34 +847,55 @@ export class CreatureAISystem {
     }
 
     if (c.phase === 'perform') {
-      if (c.currentAction === CREATURE_ACTION.ENTERTAIN) {
-        this._setAnim(c, 2, 0, dt, 8.0); // Playful spin/swirl (Row 2, cols 0..3)
+      if (c.currentAction === CREATURE_ACTION.HELP_BUILD) {
+        this._setAnim(c, 6, 0, dt, 7.5); // Hammering / Helping build (Row 6, cols 0..3)
+        if (!c.actionDone && c.stateTimer < 1.4) {
+          c.actionDone = true;
+          const site = this.world.findUnfinishedBuilding();
+          if (site) {
+            const boost = Math.round(18 * c.growth);
+            site.progress = Math.min(site.maxProgress, site.progress + boost);
+            this.world.spawnDust(site.x, site.y - 8, 6, '#ffe082');
+            this.world.spawnSpark(site.x, site.y - 36, '#ffe885');
+            if (site.progress >= site.maxProgress && !site.built) {
+              site.built = true;
+              this._buildCompletePayload.building = site;
+              eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
+            }
+            this._boostNearbyVillagerFaith(site.x, site.y, 170, 12);
+            this._emitAlignment(6, 'wolf_help_build');
+            this._addGrowth(c, 0.015);
+          }
+        }
+      } else if (c.currentAction === CREATURE_ACTION.ENTERTAIN) {
+        this._setAnim(c, 2, 0, dt, 8.0);
         if (!c.actionDone && c.stateTimer < 1.6) {
           c.actionDone = true;
           this.world.spawnHeart(c.x, c.y - c.renderH);
           this.world.spawnSpark(c.x - 14, c.y - c.renderH + 8, '#ffe885');
-          this._boostNearbyVillagerFaith(c.x, c.y, 150, 12);
+          this._boostNearbyVillagerFaith(c.x, c.y, 160, 12);
           this._emitAlignment(4, 'wolf_entertain');
           this._needPayload.villager = null;
           this._needPayload.amount = 4;
           eventBus.emit('villager:needMet', this._needPayload);
         }
       } else if (c.currentAction === CREATURE_ACTION.STEAL_FOOD) {
-        this._setAnim(c, 5, 0, dt, 6.5); // Eating meat leg (Row 5, cols 0..3)
+        this._setAnim(c, 5, 0, dt, 6.5);
         if (!c.actionDone && c.stateTimer < 1.8) {
           c.actionDone = true;
           gameState.village.food = Math.max(0, gameState.village.food - 10);
           this.world.spawnDust(c.x, c.y - 10, 5, '#f5a623');
+          this._addGrowth(c, 0.018);
           this._emitAlignment(-6, 'wolf_steal_food');
         }
       } else if (c.currentAction === CREATURE_ACTION.SCARE_VILLAGER) {
-        this._setAnim(c, 4, 4, dt, 7.5); // Thunderous roar (Row 4, cols 4..7)
+        this._setAnim(c, 4, 4, dt, 7.5);
         if (!c.actionDone && c.stateTimer < 1.9) {
           c.actionDone = true;
           this.world.spawnDust(c.x, c.y, 7, '#ff8a80');
           this._scarePayload.x = c.x;
           this._scarePayload.y = c.y;
-          this._scarePayload.radius = 135;
+          this._scarePayload.radius = Math.round(135 * c.growth);
           eventBus.emit('CREATURE_SCARED_VILLAGER', this._scarePayload);
           this._emitAlignment(-7, 'wolf_scare_villager');
         }
@@ -707,20 +945,20 @@ export class CreatureAISystem {
     const alignment = gameState.belief.alignment;
     const isHovered = gameState.godHand.hoveredType === 'creature';
     const happyBounce = c.happyTimer > 0 ? Math.abs(Math.sin(gameState.time * 14)) * 5 : 0;
+    const g = c.growth || 1;
 
-    // 1. Ground shadow & Alignment aura ring
+    // 1. Ground shadow & Alignment aura ring scaled by growth
     ctx.save();
     ctx.fillStyle = 'rgba(12, 28, 18, 0.36)';
     ctx.beginPath();
-    ctx.ellipse(c.x, c.y + 2, 30, 13, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x, c.y + 2, 30 * g, 13 * g, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Dynamic Alignment Aura beneath the Wolf
     if (alignment >= 15) {
       const strength = Math.min(1, (alignment - 15) / 85);
       ctx.fillStyle = `rgba(255, 245, 170, ${(0.18 + strength * 0.24).toFixed(2)})`;
       ctx.beginPath();
-      ctx.ellipse(c.x, c.y + 2, 36 + strength * 6, 16 + strength * 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x, c.y + 2, (36 + strength * 6) * g, (16 + strength * 3) * g, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = `rgba(255, 248, 200, ${(0.45 + strength * 0.4).toFixed(2)})`;
       ctx.lineWidth = 2;
@@ -729,7 +967,7 @@ export class CreatureAISystem {
       const strength = Math.min(1, (-alignment - 15) / 85);
       ctx.fillStyle = `rgba(210, 35, 65, ${(0.2 + strength * 0.28).toFixed(2)})`;
       ctx.beginPath();
-      ctx.ellipse(c.x, c.y + 2, 36 + strength * 6, 16 + strength * 3, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x, c.y + 2, (36 + strength * 6) * g, (16 + strength * 3) * g, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = `rgba(255, 75, 95, ${(0.45 + strength * 0.45).toFixed(2)})`;
       ctx.lineWidth = 2;
@@ -738,12 +976,12 @@ export class CreatureAISystem {
       ctx.strokeStyle = 'rgba(200, 245, 255, 0.72)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.ellipse(c.x, c.y + 2, 34, 15, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x, c.y + 2, 34 * g, 15 * g, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
     ctx.restore();
 
-    // 2. White Wolf sprite frame (384x256 cell from snow_wolf_master_4frames.webp)
+    // 2. White Wolf sprite frame scaled smoothly by c.growth
     const img = gameState.assets.images[c.spriteKey];
     const drawX = Math.round(c.x);
     const drawY = Math.round(c.y - happyBounce);
@@ -762,32 +1000,29 @@ export class CreatureAISystem {
         FRAME_W,
         FRAME_H,
         -c.renderW * 0.5,
-        -c.renderH + 8,
+        -c.renderH + 8 * g,
         c.renderW,
         c.renderH
       );
 
-      // Subtle alignment tint overlay (lightweight alpha glow)
       if (alignment >= 35) {
         ctx.fillStyle = 'rgba(255, 250, 195, 0.14)';
         ctx.beginPath();
-        ctx.arc(0, -c.renderH * 0.48, 28, 0, Math.PI * 2);
+        ctx.arc(0, -c.renderH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
       } else if (alignment <= -35) {
         ctx.fillStyle = 'rgba(220, 30, 60, 0.18)';
         ctx.beginPath();
-        ctx.arc(0, -c.renderH * 0.48, 28, 0, Math.PI * 2);
+        ctx.arc(0, -c.renderH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
       }
     } else {
-      // Pixel-art White Wolf fallback
       ctx.fillStyle = '#e8f4f8';
-      ctx.fillRect(-18, -46, 36, 36);
+      ctx.fillRect(-18 * g, -46 * g, 36 * g, 36 * g);
       ctx.fillStyle = '#b0d8e8';
-      ctx.fillRect(-14, -14, 28, 12);
+      ctx.fillRect(-14 * g, -14 * g, 28 * g, 12 * g);
     }
 
-    // Carried wood/food bundle visual during help_gather
     if (c.carryingKind) {
       ctx.fillStyle = '#8d5524';
       ctx.fillRect(-10, -c.renderH - 2, 20, 8);
@@ -811,7 +1046,9 @@ export class CreatureAISystem {
       icon = 'scare_villager';
     } else if (c.phase === 'curious' || c.feedbackType === 'curious') {
       icon = 'curious';
-    } else if (c.feedbackType === 'pet') {
+    } else if (c.phase === 'sleep') {
+      icon = 'sleep';
+    } else if (c.feedbackType === 'pet' || c.phase === 'eat_fed') {
       icon = 'heart';
     } else if (c.phase === 'perform' || c.phase === 'carry') {
       icon = c.currentAction;
@@ -838,6 +1075,11 @@ export class CreatureAISystem {
         ctx.fillRect(ix - 5, iy - 2, 10, 3);
         ctx.fillRect(ix - 3, iy + 1, 6, 2);
         ctx.fillRect(ix - 1, iy + 3, 2, 2);
+      } else if (icon === 'sleep') {
+        ctx.fillStyle = '#b3e5fc';
+        ctx.fillRect(ix - 4, iy - 4, 6, 2);
+        ctx.fillRect(ix - 1, iy - 2, 2, 2);
+        ctx.fillRect(ix - 4, iy, 6, 2);
       } else if (icon === 'confused') {
         ctx.fillStyle = '#fff59d';
         ctx.fillRect(ix - 3, iy - 5, 6, 2);
@@ -855,7 +1097,7 @@ export class CreatureAISystem {
         ctx.fillRect(ix - 4, iy - 4, 3, 3);
         ctx.fillRect(ix + 1, iy - 1, 3, 3);
         ctx.fillRect(ix - 2, iy + 2, 2, 2);
-      } else if (icon === 'help_gather') {
+      } else if (icon === 'help_gather' || icon === 'help_build') {
         ctx.fillStyle = '#8d5524';
         ctx.fillRect(ix - 5, iy - 2, 10, 5);
         ctx.fillStyle = '#ffd54f';
@@ -874,7 +1116,6 @@ export class CreatureAISystem {
       ctx.restore();
     }
 
-    // Crisp pixel '+' or '-' badge when the Wolf just learned from Reward/Punish
     if (c.learnSign && c.learnSignTimer > 0) {
       const lx = ix + (icon ? 16 : 0);
       const ly = Math.round(iy - (1.6 - c.learnSignTimer) * 6);
