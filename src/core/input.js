@@ -31,6 +31,8 @@ export class InputController {
     this._onPointerUp = this._onPointerUp.bind(this);
     this._onPointerCancel = this._onPointerCancel.bind(this);
     this._onPointerLeave = this._onPointerLeave.bind(this);
+    this._onWindowBlur = this._onWindowBlur.bind(this);
+    this._onVisibilityChange = this._onVisibilityChange.bind(this);
     this._onContextMenu = (e) => e.preventDefault();
     this._onTouchMove = (e) => e.preventDefault();
 
@@ -43,6 +45,8 @@ export class InputController {
     window.addEventListener('pointermove', this._onPointerMove, { passive: false });
     window.addEventListener('pointerup', this._onPointerUp, { passive: false });
     window.addEventListener('pointercancel', this._onPointerCancel, { passive: false });
+    window.addEventListener('blur', this._onWindowBlur);
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
     c.addEventListener('pointerleave', this._onPointerLeave);
     c.addEventListener('contextmenu', this._onContextMenu);
     c.addEventListener('touchmove', this._onTouchMove, { passive: false });
@@ -54,6 +58,8 @@ export class InputController {
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
     window.removeEventListener('pointercancel', this._onPointerCancel);
+    window.removeEventListener('blur', this._onWindowBlur);
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
     c.removeEventListener('pointerleave', this._onPointerLeave);
     c.removeEventListener('contextmenu', this._onContextMenu);
     c.removeEventListener('touchmove', this._onTouchMove);
@@ -85,13 +91,24 @@ export class InputController {
 
   _computeVelocity(now) {
     const cutoff = now - VELOCITY_WINDOW_MS;
-    const recent = this.samples.filter((s) => s.t >= cutoff);
-    if (recent.length < 2) {
+    const samples = this.samples;
+    let first = null;
+    let last = null;
+    let count = 0;
+
+    for (let i = 0; i < samples.length; i++) {
+      const s = samples[i];
+      if (s.t >= cutoff) {
+        if (!first) first = s;
+        last = s;
+        count++;
+      }
+    }
+
+    if (count < 2 || !first || !last) {
       return { vx: 0, vy: 0, speed: 0 };
     }
 
-    const first = recent[0];
-    const last = recent[recent.length - 1];
     const dtSec = (last.t - first.t) / 1000;
     if (dtSec <= 0.004) {
       return { vx: 0, vy: 0, speed: 0 };
@@ -197,8 +214,17 @@ export class InputController {
     this.samples = [];
   }
 
-  _onPointerCancel(e) {
-    if (!this.isDown || e.pointerId !== this.activePointerId) return;
+  _cancelActiveInteraction(pointerId) {
+    if (!this.isDown) return;
+
+    const id = pointerId !== undefined ? pointerId : this.activePointerId;
+    if (this.canvas.releasePointerCapture && id !== null) {
+      try {
+        this.canvas.releasePointerCapture(id);
+      } catch {
+        // Ignore if not captured
+      }
+    }
 
     this.isDown = false;
     this.activePointerId = null;
@@ -207,8 +233,23 @@ export class InputController {
 
     eventBus.emit('input:cancel', {
       pointerType: this.pointerType,
-      pointerId: e.pointerId,
+      pointerId: id,
     });
+  }
+
+  _onPointerCancel(e) {
+    if (!this.isDown || e.pointerId !== this.activePointerId) return;
+    this._cancelActiveInteraction(e.pointerId);
+  }
+
+  _onWindowBlur() {
+    this._cancelActiveInteraction();
+  }
+
+  _onVisibilityChange() {
+    if (document.hidden) {
+      this._cancelActiveInteraction();
+    }
   }
 
   _onPointerLeave(e) {

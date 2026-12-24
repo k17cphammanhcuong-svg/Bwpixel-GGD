@@ -183,28 +183,40 @@ export class WorldSystem {
     this._miracleRenderer = miracleSystem;
   }
 
+  destroy() {
+    if (!this._unsubs) return;
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
+  }
+
   init() {
+    this.destroy();
+    this._unsubs = [];
+
     this._buildTerrainCache();
     this._initWaveSeeds();
     this._spawnInitialBuildings();
     this._spawnInitialResources();
     this._loadSeason();
 
-    eventBus.on('godhand:grab', (payload) => {
-      if (!payload) return;
-      const target = payload.target || payload.resource;
-      if (!target) return;
-      this.spawnDust(target.x, target.y, 5, '#e8dfb8');
-    });
-
-    eventBus.on('godhand:throw', (payload) => {
-      if (!payload) return;
-      const target = payload.target || payload.resource;
-      if (!target) return;
-      if (payload.speed > 260) {
-        this.spawnDust(target.x, target.y, 4, '#ffffff');
-      }
-    });
+    this._unsubs.push(
+      eventBus.on('godhand:grab', (payload) => {
+        if (!payload) return;
+        const target = payload.target || payload.resource;
+        if (!target) return;
+        this.spawnDust(target.x, target.y, 5, '#e8dfb8');
+      }),
+      eventBus.on('godhand:throw', (payload) => {
+        if (!payload) return;
+        const target = payload.target || payload.resource;
+        if (!target) return;
+        if (payload.speed > 260) {
+          this.spawnDust(target.x, target.y, 4, '#ffffff');
+        }
+      })
+    );
   }
 
   getIslandFactor(x, y) {
@@ -1311,6 +1323,15 @@ export class WorldSystem {
       ctx.drawImage(img, -r.renderW * 0.5, -r.renderH + 6, r.renderW, r.renderH);
     } else {
       this._renderFallbackSprite(ctx, r);
+    }
+
+    // Persistent flame indicator when a dry tree is burning (visible even if particle pool is full)
+    if (r.burning) {
+      const flick = Math.round(Math.sin(gameState.time * 18 + r.bobPhase) * 2);
+      ctx.fillStyle = '#ff5722';
+      ctx.fillRect(-7, -r.renderH * 0.58 + flick, 14, 10);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(-4, -r.renderH * 0.58 + 2 + flick, 8, 6);
     }
     ctx.restore();
   }

@@ -24,18 +24,29 @@ export class BeliefSystem {
     this._onFearBelief = this._onFearBelief.bind(this);
   }
 
+  destroy() {
+    if (!this._unsubs) return;
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
+  }
+
   init() {
+    this.destroy();
     this._recomputeTargetRadius();
     gameState.belief.influenceRadius = gameState.belief.targetInfluenceRadius;
 
-    eventBus.on('villager:pray', this._onPray);
-    eventBus.on('villager:needMet', this._onNeedMet);
-    eventBus.on('village:resourceDelivered', this._onResourceDelivered);
-    eventBus.on('village:buildingCompleted', this._onBuildingCompleted);
-    eventBus.on('villager:discipleAssigned', this._onDiscipleAssigned);
-    eventBus.on('ALIGNMENT_CHANGED', this._onAlignmentChanged);
-    eventBus.on('godhand:throw', this._onGodHandThrow);
-    eventBus.on('MIRACLE_FEAR_BELIEF', this._onFearBelief);
+    this._unsubs = [
+      eventBus.on('villager:pray', this._onPray),
+      eventBus.on('villager:needMet', this._onNeedMet),
+      eventBus.on('village:resourceDelivered', this._onResourceDelivered),
+      eventBus.on('village:buildingCompleted', this._onBuildingCompleted),
+      eventBus.on('villager:discipleAssigned', this._onDiscipleAssigned),
+      eventBus.on('ALIGNMENT_CHANGED', this._onAlignmentChanged),
+      eventBus.on('godhand:throw', this._onGodHandThrow),
+      eventBus.on('MIRACLE_FEAR_BELIEF', this._onFearBelief),
+    ];
   }
 
   spendMana(cost) {

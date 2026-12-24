@@ -44,109 +44,121 @@ export class VillagerAISystem {
     this._buildCompletePayload = { building: null };
   }
 
+  destroy() {
+    if (!this._unsubs) return;
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
+  }
+
   init() {
+    this.destroy();
+    this._unsubs = [];
     this._spawnInitialVillagers();
 
     // Boost nearby villagers' faith when player delivers resources to village
-    eventBus.on('village:resourceDelivered', (payload) => {
-      if (!payload) return;
-      const villagers = gameState.village.villagers;
-      for (let i = 0; i < villagers.length; i++) {
-        const v = villagers[i];
-        const dist = Math.hypot(v.x - payload.x, v.y - payload.y);
-        if (dist <= 220) {
-          v.faith = Math.min(100, v.faith + 16);
-          this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+    this._unsubs.push(
+      eventBus.on('village:resourceDelivered', (payload) => {
+        if (!payload) return;
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          const dist = Math.hypot(v.x - payload.x, v.y - payload.y);
+          if (dist <= 220) {
+            v.faith = Math.min(100, v.faith + 16);
+            this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+          }
         }
-      }
-    });
+      }),
 
-    // Flee in panic when the White Wolf roars nearby
-    eventBus.on('CREATURE_SCARED_VILLAGER', (payload) => {
-      if (!payload) return;
-      const villagers = gameState.village.villagers;
-      const radius = payload.radius || 135;
-      for (let i = 0; i < villagers.length; i++) {
-        const v = villagers[i];
-        if (v.grabbed) continue;
-        const dx = v.x - payload.x;
-        const dy = v.y - payload.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist <= radius) {
-          const nx = dist > 1 ? dx / dist : 1;
-          const ny = dist > 1 ? dy / dist : 0;
-          v.state = VILLAGER_STATE.FLEE;
-          v.fleeTimer = 2.6;
-          v.targetX = v.x + nx * 130;
-          v.targetY = v.y + ny * 110;
-          v.faith = Math.max(0, v.faith - 8);
-          v.needIcon = 'scared';
+      // Flee in panic when the White Wolf roars nearby
+      eventBus.on('CREATURE_SCARED_VILLAGER', (payload) => {
+        if (!payload) return;
+        const villagers = gameState.village.villagers;
+        const radius = payload.radius || 135;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.grabbed) continue;
+          const dx = v.x - payload.x;
+          const dy = v.y - payload.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist <= radius) {
+            const nx = dist > 1 ? dx / dist : 1;
+            const ny = dist > 1 ? dy / dist : 0;
+            v.state = VILLAGER_STATE.FLEE;
+            v.fleeTimer = 2.6;
+            v.targetX = v.x + nx * 130;
+            v.targetY = v.y + ny * 110;
+            v.faith = Math.max(0, v.faith - 8);
+            v.needIcon = 'scared';
+          }
         }
-      }
-    });
+      }),
 
-    // React naturally to Miracles cast by the player
-    eventBus.on('MIRACLE_CAST', (payload) => {
-      if (!payload) return;
-      const villagers = gameState.village.villagers;
-      const reach = (payload.radius || 120) + 65;
+      // React naturally to Miracles cast by the player
+      eventBus.on('MIRACLE_CAST', (payload) => {
+        if (!payload) return;
+        const villagers = gameState.village.villagers;
+        const reach = (payload.radius || 120) + 65;
 
-      for (let i = 0; i < villagers.length; i++) {
-        const v = villagers[i];
-        if (v.grabbed) continue;
-        const dx = v.x - payload.x;
-        const dy = v.y - payload.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > reach) continue;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.grabbed) continue;
+          const dx = v.x - payload.x;
+          const dy = v.y - payload.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > reach) continue;
 
-        if (payload.type === 'fire') {
-          const nx = dist > 1 ? dx / dist : 1;
-          const ny = dist > 1 ? dy / dist : 0;
-          v.state = VILLAGER_STATE.FLEE;
-          v.fleeTimer = 3.2;
-          v.targetX = v.x + nx * 150;
-          v.targetY = v.y + ny * 120;
-          v.needIcon = 'scared';
-        } else if (payload.type === 'rain' || payload.type === 'food') {
+          if (payload.type === 'fire') {
+            const nx = dist > 1 ? dx / dist : 1;
+            const ny = dist > 1 ? dy / dist : 0;
+            v.state = VILLAGER_STATE.FLEE;
+            v.fleeTimer = 3.2;
+            v.targetX = v.x + nx * 150;
+            v.targetY = v.y + ny * 120;
+            v.needIcon = 'scared';
+          } else if (payload.type === 'rain' || payload.type === 'food') {
+            v.faith = Math.min(100, v.faith + 14);
+            this.world.spawnSpark(v.x, v.y - 34, payload.type === 'food' ? '#ffd54f' : '#80f5ff');
+            if (payload.type === 'food' && v.hunger >= 35) {
+              v.hunger = Math.max(0, v.hunger - 35);
+            }
+            if (v.state !== VILLAGER_STATE.FLEE) {
+              this._enterState(v, VILLAGER_STATE.PRAY);
+              v.thinkTimer = 3.5;
+            }
+          }
+        }
+      }),
+
+      // React to season transitions
+      eventBus.on('SEASON_CHANGED', () => {
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          villagers[i].thinkTimer = 0.2 + (i % 3) * 0.15;
+        }
+      }),
+
+      // Winter Campfire created -> nearby villagers gather to warm up and gain faith
+      eventBus.on('CAMPFIRE_CREATED', (payload) => {
+        if (!payload) return;
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.grabbed || v.state === VILLAGER_STATE.FLEE) continue;
+          const angle = (i / Math.max(1, villagers.length)) * Math.PI * 2;
+          v.targetId = 'campfire';
+          v.targetX = payload.x + Math.cos(angle) * 34;
+          v.targetY = payload.y + Math.sin(angle) * 20;
+          v.state = VILLAGER_STATE.SLEEP; // Rest & warm up cleanly
+          v.thinkTimer = 5.5;
           v.faith = Math.min(100, v.faith + 14);
-          this.world.spawnSpark(v.x, v.y - 34, payload.type === 'food' ? '#ffd54f' : '#80f5ff');
-          if (payload.type === 'food' && v.hunger >= 35) {
-            v.hunger = Math.max(0, v.hunger - 35);
-          }
-          if (v.state !== VILLAGER_STATE.FLEE) {
-            this._enterState(v, VILLAGER_STATE.PRAY);
-            v.thinkTimer = 3.5;
-          }
+          v.energy = Math.min(100, v.energy + 18);
+          this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
         }
-      }
-    });
-
-    // React to season transitions
-    eventBus.on('SEASON_CHANGED', () => {
-      const villagers = gameState.village.villagers;
-      for (let i = 0; i < villagers.length; i++) {
-        villagers[i].thinkTimer = 0.2 + (i % 3) * 0.15;
-      }
-    });
-
-    // Winter Campfire created -> nearby villagers gather to warm up and gain faith
-    eventBus.on('CAMPFIRE_CREATED', (payload) => {
-      if (!payload) return;
-      const villagers = gameState.village.villagers;
-      for (let i = 0; i < villagers.length; i++) {
-        const v = villagers[i];
-        if (v.grabbed || v.state === VILLAGER_STATE.FLEE) continue;
-        const angle = (i / Math.max(1, villagers.length)) * Math.PI * 2;
-        v.targetId = 'campfire';
-        v.targetX = payload.x + Math.cos(angle) * 34;
-        v.targetY = payload.y + Math.sin(angle) * 20;
-        v.state = VILLAGER_STATE.SLEEP; // Rest & warm up cleanly
-        v.thinkTimer = 5.5;
-        v.faith = Math.min(100, v.faith + 14);
-        v.energy = Math.min(100, v.energy + 18);
-        this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
-      }
-    });
+      })
+    );
   }
 
   _isNearWarmth(x, y) {

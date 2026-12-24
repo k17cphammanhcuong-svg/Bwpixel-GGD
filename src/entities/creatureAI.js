@@ -146,9 +146,20 @@ export class CreatureAISystem {
       learnSignTimer: 0,
     };
 
-    eventBus.on('CREATURE_PETTED', this._onPetted);
-    eventBus.on('CREATURE_SLAPPED', this._onSlapped);
-    eventBus.on('MIRACLE_CAST', this._onMiracleCast);
+    this.destroy();
+    this._unsubs = [
+      eventBus.on('CREATURE_PETTED', this._onPetted),
+      eventBus.on('CREATURE_SLAPPED', this._onSlapped),
+      eventBus.on('MIRACLE_CAST', this._onMiracleCast),
+    ];
+  }
+
+  destroy() {
+    if (!this._unsubs) return;
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
   }
 
   _onMiracleCast(payload) {

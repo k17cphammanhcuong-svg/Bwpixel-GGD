@@ -353,7 +353,10 @@ export class MiracleSystem {
     if (type === MIRACLE_TYPE.RAIN) {
       this._castRain(x, y, cfg);
     } else if (type === MIRACLE_TYPE.FIRE) {
-      this._castFire(x, y, cfg);
+      const outcome = this._castFire(x, y, cfg);
+      if (outcome === 'campfire') {
+        return true;
+      }
     } else if (type === MIRACLE_TYPE.FOOD) {
       this._castFood(x, y, cfg);
     }
@@ -427,6 +430,19 @@ export class MiracleSystem {
     this._alignPayload.delta = isSummerBonus ? 10 : 6;
     this._alignPayload.reason = isSummerBonus ? 'miracle_rain_summer' : 'miracle_rain';
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+
+    if (savedTrees > 0) {
+      const villagers = gameState.village.villagers;
+      for (let i = 0; i < villagers.length; i++) {
+        const v = villagers[i];
+        if (Math.hypot(v.x - x, v.y - y) <= cfg.radius + 90) {
+          v.faith = Math.min(100, v.faith + 12);
+          this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+        }
+      }
+      this._fearBeliefPayload.amount = 6 * savedTrees;
+      eventBus.emit('villager:needMet', this._fearBeliefPayload);
+    }
   }
 
   _castFire(x, y, cfg) {
@@ -457,7 +473,7 @@ export class MiracleSystem {
       this._castPayload.y = y;
       this._castPayload.radius = 120;
       eventBus.emit('CAMPFIRE_CREATED', this._castPayload);
-      return;
+      return 'campfire';
     }
 
     const zone = this._acquireZone();
@@ -487,6 +503,8 @@ export class MiracleSystem {
 
     this._fearBeliefPayload.amount = 8;
     eventBus.emit('MIRACLE_FEAR_BELIEF', this._fearBeliefPayload);
+
+    return 'fire';
   }
 
   _castFood(x, y) {

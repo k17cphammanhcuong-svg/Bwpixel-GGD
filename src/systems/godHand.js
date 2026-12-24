@@ -52,19 +52,30 @@ export class GodHandSystem {
     this._slapPayload = { x: 0, y: 0, vx: 0, vy: 0 };
   }
 
+  destroy() {
+    if (!this._unsubs) return;
+    for (let i = 0; i < this._unsubs.length; i++) {
+      this._unsubs[i]();
+    }
+    this._unsubs.length = 0;
+  }
+
   init() {
-    eventBus.on('input:down', (e) => this._handleDown(e));
-    eventBus.on('input:move', (e) => this._handleMove(e));
-    eventBus.on('input:up', (e) => this._handleUp(e));
-    eventBus.on('input:cancel', () => this._handleCancel());
-    eventBus.on('input:leave', () => {
-      if (gameState.godHand.state === HAND_STATE.IDLE) {
-        gameState.godHand.visible = false;
-        gameState.godHand.hoveredId = null;
-        gameState.godHand.hoveredType = null;
-      }
-      this._resetCreatureGesture();
-    });
+    this.destroy();
+    this._unsubs = [
+      eventBus.on('input:down', (e) => this._handleDown(e)),
+      eventBus.on('input:move', (e) => this._handleMove(e)),
+      eventBus.on('input:up', (e) => this._handleUp(e)),
+      eventBus.on('input:cancel', () => this._handleCancel()),
+      eventBus.on('input:leave', () => {
+        if (gameState.godHand.state === HAND_STATE.IDLE) {
+          gameState.godHand.visible = false;
+          gameState.godHand.hoveredId = null;
+          gameState.godHand.hoveredType = null;
+        }
+        this._resetCreatureGesture();
+      }),
+    ];
   }
 
   _resetCreatureGesture() {
@@ -510,6 +521,19 @@ export class GodHandSystem {
     ctx.beginPath();
     ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
     ctx.fill();
+
+    // Brief feedback ring when a miracle gesture charges or lacks Mana
+    const m = gameState.miracle;
+    if (m && m.feedbackTimer > 0) {
+      const pulse = 1 - Math.min(1, m.feedbackTimer / 0.85);
+      ctx.strokeStyle = m.feedbackColor || '#80f5ff';
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = Math.max(0, 1 - pulse);
+      ctx.beginPath();
+      ctx.arc(0, 0, 18 + pulse * 18, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
 
     const p = 3;
     const outline = alignment <= -25 ? '#2b1218' : '#2c231c';

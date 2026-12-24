@@ -76,7 +76,8 @@ async function bootstrap() {
 
   const ctx = canvas.getContext('2d', { alpha: false });
   resizeCanvas(canvas);
-  window.addEventListener('resize', () => resizeCanvas(canvas));
+  const onResize = () => resizeCanvas(canvas);
+  window.addEventListener('resize', onResize);
 
   const worldSystem = new WorldSystem();
   const villagerSystem = new VillagerAISystem(worldSystem);
