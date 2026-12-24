@@ -2,17 +2,28 @@ import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from './core/gameState.js';
 import { InputController } from './core/input.js';
 import { WorldSystem } from './systems/world.js';
 import { GodHandSystem } from './systems/godHand.js';
+import { BeliefSystem } from './systems/beliefSystem.js';
+import { MiracleSystem } from './systems/miracleSystem.js';
+import { VillagerAISystem } from './entities/villagerAI.js';
+import { CreatureAISystem } from './entities/creatureAI.js';
+import { HudUI } from './ui/hud.js';
 
 /**
- * Main entrypoint for BW2-Pixel (Milestone 1 — v0.1-godhand).
- * Initializes Canvas, loads island resource assets, binds unified input,
- * and runs a fixed-safe 60 FPS game loop.
+ * Main entrypoint for BW2-Pixel (Milestone 4 — v0.4-miracles).
+ * Initializes Canvas, loads island/building/villager/wolf sprites, binds unified input,
+ * and runs a zero-allocation 60 FPS game loop with Unistroke Gesture Miracles.
  */
 
 const ASSET_MANIFEST = {
   tree_oak: './assets/island/tree_oak.png',
   tree_pine: './assets/island/tree_pine.png',
   ore_crystal: './assets/island/ore_crystal.png',
+  shrine: './assets/island/shrine.png',
+  granary: './assets/island/granary.png',
+  house: './assets/island/house.png',
+  villager_male: './assets/villager_male.png',
+  villager_female: './assets/villager_female.png',
+  snow_wolf: './assets/snow_wolf_master_4frames.webp',
 };
 
 function loadAssets(manifest) {
@@ -27,7 +38,6 @@ function loadAssets(manifest) {
             resolve();
           };
           img.onerror = () => {
-            // WorldSystem gracefully renders pixel-art fallbacks if an asset is missing.
             resolve();
           };
           img.src = src;
@@ -69,10 +79,22 @@ async function bootstrap() {
   window.addEventListener('resize', () => resizeCanvas(canvas));
 
   const worldSystem = new WorldSystem();
-  const godHandSystem = new GodHandSystem(worldSystem);
+  const villagerSystem = new VillagerAISystem(worldSystem);
+  const creatureSystem = new CreatureAISystem(worldSystem);
+  const beliefSystem = new BeliefSystem();
+  const miracleSystem = new MiracleSystem(worldSystem, beliefSystem);
+  const godHandSystem = new GodHandSystem(worldSystem, villagerSystem, creatureSystem, miracleSystem);
+  const hudUI = new HudUI();
   const inputController = new InputController(canvas);
 
+  worldSystem.setVillagerSystem(villagerSystem);
+  worldSystem.setCreatureSystem(creatureSystem);
+  worldSystem.setMiracleSystem(miracleSystem);
   worldSystem.init();
+  villagerSystem.init();
+  creatureSystem.init();
+  beliefSystem.init();
+  miracleSystem.init();
   godHandSystem.init();
 
   await loadAssets(ASSET_MANIFEST);
@@ -84,16 +106,20 @@ async function bootstrap() {
     lastTime = now;
     gameState.time += dt;
 
-    // Update systems
+    // Update systems (zero allocations)
     godHandSystem.update(dt);
+    villagerSystem.update(dt);
+    creatureSystem.update(dt);
+    miracleSystem.update(dt);
     worldSystem.update(dt);
+    beliefSystem.update(dt);
+    hudUI.update(dt);
 
-    // Render
+    // Render world space
     const { width, height, dpr, scale, offsetX, offsetY } = gameState.viewport;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
 
-    // Seamless deep-ocean backdrop outside logical world bounds
     ctx.fillStyle = '#163b5c';
     ctx.fillRect(0, 0, width, height);
 
@@ -103,17 +129,30 @@ async function bootstrap() {
     ctx.imageSmoothingEnabled = false;
 
     worldSystem.render(ctx);
+    miracleSystem.renderStroke(ctx);
     godHandSystem.render(ctx);
-
     ctx.restore();
+
+    // Render minimalist HUD in screen space
+    ctx.imageSmoothingEnabled = false;
+    hudUI.render(ctx);
 
     requestAnimationFrame(frame);
   }
 
   requestAnimationFrame(frame);
 
-  // Clean reference for inspection/debugging if needed
-  window.__BW2__ = { gameState, inputController, worldSystem, godHandSystem };
+  window.__BW2__ = {
+    gameState,
+    inputController,
+    worldSystem,
+    villagerSystem,
+    creatureSystem,
+    beliefSystem,
+    miracleSystem,
+    godHandSystem,
+    hudUI,
+  };
 }
 
 bootstrap();

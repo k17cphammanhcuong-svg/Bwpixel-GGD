@@ -2,24 +2,25 @@ import { eventBus } from '../core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
 
 /**
- * World System (Milestone 1 — v0.1-godhand).
- * - Renders a pixel-art island terrain (cached on an offscreen canvas for 60 FPS mobile perf).
- * - Spawns initial resources (oak trees, pine trees, stone boulders) using assets/island/*.png
- *   with crisp pixel-art fallbacks if an asset fails to load.
- * - Simulates 2.5D throw inertia, gravity, ground bounce, friction, resource knockback,
- *   and shoreline splash/wash-back.
+ * World System (Milestone 2 — v0.2-villagers).
+ * - Renders a cached pixel-art island terrain + animated ocean glints.
+ * - Renders the expanding Influence Ring centered on the Shrine.
+ * - Manages buildings (Shrine, Granary, Houses/Construction Site) and resources (oak, pine, stone, food).
+ * - Handles 2.5D resource physics, resource delivery into Granary / construction sites,
+ *   and unified zero-allocation Y-sorted rendering for buildings, resources, and villagers.
  */
 
 const GRAVITY = 1450;
 const PIXEL_TILE = 4;
+const DELIVERY_RADIUS = 74;
 
 const RESOURCE_DEFS = {
   oak: {
     kind: 'wood',
     spriteKey: 'tree_oak',
-    renderW: 76,
-    renderH: 74,
-    hitRadius: 34,
+    renderW: 72,
+    renderH: 70,
+    hitRadius: 32,
     mass: 1.0,
     bounce: 0.28,
     friction: 7.5,
@@ -27,9 +28,9 @@ const RESOURCE_DEFS = {
   pine: {
     kind: 'wood',
     spriteKey: 'tree_pine',
-    renderW: 50,
-    renderH: 86,
-    hitRadius: 30,
+    renderW: 48,
+    renderH: 82,
+    hitRadius: 28,
     mass: 0.9,
     bounce: 0.3,
     friction: 7.2,
@@ -37,44 +38,98 @@ const RESOURCE_DEFS = {
   stone: {
     kind: 'stone',
     spriteKey: 'ore_crystal',
-    renderW: 66,
-    renderH: 62,
-    hitRadius: 32,
+    renderW: 62,
+    renderH: 58,
+    hitRadius: 30,
     mass: 1.45,
     bounce: 0.36,
     friction: 8.8,
   },
+  food: {
+    kind: 'food',
+    spriteKey: null,
+    renderW: 34,
+    renderH: 30,
+    hitRadius: 20,
+    mass: 0.65,
+    bounce: 0.32,
+    friction: 8.0,
+  },
 };
+
+function compareRenderOrder(a, b) {
+  const aGrab = a.grabbed ? 1 : 0;
+  const bGrab = b.grabbed ? 1 : 0;
+  if (aGrab !== bGrab) return aGrab - bGrab;
+  return a.y - b.y;
+}
 
 export class WorldSystem {
   constructor() {
     this.terrainCanvas = null;
     this.waveSeeds = [];
     this._nextId = 1;
+    this._villagerRenderer = null;
+    this._creatureRenderer = null;
+    this._miracleRenderer = null;
+
+    // Pre-allocated render list (reused every frame, zero GC)
+    this._renderList = [];
+
+    // Pre-allocated event payloads (zero GC)
+    this._deliveredPayload = { resource: null, building: null, x: 0, y: 0, amount: 12 };
+    this._buildCompletePayload = { building: null };
+    this._landedPayload = { resource: null };
+    this._splashPayload = { resource: null };
+  }
+
+  /**
+   * Registers the VillagerAISystem so villagers can be Y-depth sorted with trees & buildings.
+   * @param {import('../entities/villagerAI.js').VillagerAISystem} villagerSystem
+   */
+  setVillagerSystem(villagerSystem) {
+    this._villagerRenderer = villagerSystem;
+  }
+
+  /**
+   * Registers the CreatureAISystem so the White Wolf is Y-depth sorted with the world.
+   * @param {import('../entities/creatureAI.js').CreatureAISystem} creatureSystem
+   */
+  setCreatureSystem(creatureSystem) {
+    this._creatureRenderer = creatureSystem;
+  }
+
+  /**
+   * Registers MiracleSystem so active ground zones render cleanly underneath entities.
+   * @param {import('./miracleSystem.js').MiracleSystem} miracleSystem
+   */
+  setMiracleSystem(miracleSystem) {
+    this._miracleRenderer = miracleSystem;
   }
 
   init() {
     this._buildTerrainCache();
     this._initWaveSeeds();
+    this._spawnInitialBuildings();
     this._spawnInitialResources();
 
-    eventBus.on('godhand:grab', ({ resource }) => {
-      if (!resource) return;
-      this.spawnDust(resource.x, resource.y, 5, '#e8dfb8');
+    eventBus.on('godhand:grab', (payload) => {
+      if (!payload) return;
+      const target = payload.target || payload.resource;
+      if (!target) return;
+      this.spawnDust(target.x, target.y, 5, '#e8dfb8');
     });
 
-    eventBus.on('godhand:throw', ({ resource, speed }) => {
-      if (!resource) return;
-      if (speed > 260) {
-        this.spawnDust(resource.x, resource.y, 4, '#ffffff');
+    eventBus.on('godhand:throw', (payload) => {
+      if (!payload) return;
+      const target = payload.target || payload.resource;
+      if (!target) return;
+      if (payload.speed > 260) {
+        this.spawnDust(target.x, target.y, 4, '#ffffff');
       }
     });
   }
 
-  /**
-   * Deterministic organic coastline factor using smooth trig harmonics.
-   * Returns normalized distance from island center (< 1.0 is land).
-   */
   getIslandFactor(x, y) {
     const { cx, cy, rx, ry } = gameState.world.island;
     const dx = (x - cx) / rx;
@@ -91,10 +146,6 @@ export class WorldSystem {
     return this.getIslandFactor(x, y) <= 0.96;
   }
 
-  /**
-   * Pre-renders the static pixel-art island onto an offscreen canvas
-   * so each frame only needs a single drawImage call for the terrain.
-   */
   _buildTerrainCache() {
     const canvas = document.createElement('canvas');
     canvas.width = WORLD_WIDTH;
@@ -114,19 +165,19 @@ export class WorldSystem {
 
         let color;
         if (f > 1.24) {
-          color = noise > 0.92 ? '#1a4970' : '#163b5c'; // Deep ocean
+          color = noise > 0.92 ? '#1a4970' : '#163b5c';
         } else if (f > 1.07) {
-          color = noise > 0.88 ? '#23668e' : '#1e587d'; // Mid ocean
+          color = noise > 0.88 ? '#23668e' : '#1e587d';
         } else if (f > 0.97) {
-          color = noise > 0.78 ? '#5cc8cc' : '#3ba6b3'; // Shallow reef / foam edge
+          color = noise > 0.78 ? '#5cc8cc' : '#3ba6b3';
         } else if (f > 0.87) {
-          color = noise > 0.8 ? '#ebd79e' : '#dec383'; // Sandy beach
+          color = noise > 0.8 ? '#ebd79e' : '#dec383';
         } else if (f > 0.76) {
-          color = noise > 0.75 ? '#6ba84e' : '#5c9943'; // Coastal grass
+          color = noise > 0.75 ? '#6ba84e' : '#5c9943';
         } else if (f > 0.42) {
-          color = noise > 0.78 ? '#7bbd56' : noise < 0.14 ? '#63a347' : '#70b14d'; // Meadow grass
+          color = noise > 0.78 ? '#7bbd56' : noise < 0.14 ? '#63a347' : '#70b14d';
         } else {
-          color = noise > 0.75 ? '#88c961' : '#79bc54'; // Sunlit inner clearing
+          color = noise > 0.75 ? '#88c961' : '#79bc54';
         }
 
         ctx.fillStyle = color;
@@ -134,7 +185,7 @@ export class WorldSystem {
       }
     }
 
-    // Subtle pixel grass tufts and wildflowers on the grass plateau
+    // Subtle pixel grass tufts and wildflowers
     const { cx, cy, rx, ry } = gameState.world.island;
     for (let i = 0; i < 65; i++) {
       const r1 = hash(i * 3.1, 11.7);
@@ -146,11 +197,9 @@ export class WorldSystem {
 
       if (this.getIslandFactor(gx, gy) < 0.84) {
         if (i % 6 === 0) {
-          // Tiny wildflower
           ctx.fillStyle = i % 12 === 0 ? '#fff2a6' : '#ffd1dc';
           ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
         } else {
-          // Small grass blade tuft
           ctx.fillStyle = '#4e8a38';
           ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
           ctx.fillRect(gx + PIXEL_TILE, gy - PIXEL_TILE, PIXEL_TILE, PIXEL_TILE);
@@ -177,32 +226,105 @@ export class WorldSystem {
     }
   }
 
+  _spawnInitialBuildings() {
+    const { cx, cy } = gameState.world.island;
+    const buildings = gameState.world.buildings;
+    buildings.length = 0;
+
+    buildings.push(
+      {
+        id: 'bld_shrine',
+        entityType: 'building',
+        type: 'shrine',
+        spriteKey: 'shrine',
+        x: cx,
+        y: cy - 14,
+        renderW: 78,
+        renderH: 78,
+        radius: 36,
+        built: true,
+        progress: 100,
+        maxProgress: 100,
+      },
+      {
+        id: 'bld_granary',
+        entityType: 'building',
+        type: 'granary',
+        spriteKey: 'granary',
+        x: cx - 102,
+        y: cy + 16,
+        renderW: 84,
+        renderH: 76,
+        radius: 38,
+        built: true,
+        progress: 100,
+        maxProgress: 100,
+      },
+      {
+        id: 'bld_house_1',
+        entityType: 'building',
+        type: 'house',
+        spriteKey: 'house',
+        x: cx + 100,
+        y: cy + 8,
+        renderW: 72,
+        renderH: 78,
+        radius: 34,
+        built: true,
+        progress: 100,
+        maxProgress: 100,
+      },
+      {
+        id: 'bld_house_2',
+        entityType: 'building',
+        type: 'house',
+        spriteKey: 'house',
+        x: cx + 28,
+        y: cy + 90,
+        renderW: 72,
+        renderH: 78,
+        radius: 34,
+        built: false,
+        progress: 25,
+        maxProgress: 100,
+      }
+    );
+  }
+
   _spawnInitialResources() {
     const { cx, cy } = gameState.world.island;
     const placements = [
-      // Oak trees
-      { variant: 'oak', x: cx - 195, y: cy - 75 },
-      { variant: 'oak', x: cx - 125, y: cy + 55 },
-      { variant: 'oak', x: cx + 150, y: cy - 85 },
-      { variant: 'oak', x: cx + 215, y: cy + 25 },
+      // Oak trees (outer ring around village)
+      { variant: 'oak', x: cx - 215, y: cy - 70 },
+      { variant: 'oak', x: cx - 155, y: cy + 95 },
+      { variant: 'oak', x: cx + 175, y: cy - 80 },
+      { variant: 'oak', x: cx + 215, y: cy + 45 },
       // Pine trees
-      { variant: 'pine', x: cx - 230, y: cy + 15 },
-      { variant: 'pine', x: cx - 40, y: cy - 125 },
-      { variant: 'pine', x: cx + 95, y: cy - 115 },
+      { variant: 'pine', x: cx - 245, y: cy + 20 },
+      { variant: 'pine', x: cx - 55, y: cy - 130 },
+      { variant: 'pine', x: cx + 95, y: cy - 122 },
       // Stone boulders / ore clusters
-      { variant: 'stone', x: cx - 45, y: cy + 30 },
-      { variant: 'stone', x: cx + 65, y: cy + 65 },
-      { variant: 'stone', x: cx + 125, y: cy - 10 },
-      { variant: 'stone', x: cx - 115, y: cy - 25 },
+      { variant: 'stone', x: cx - 165, y: cy - 105 },
+      { variant: 'stone', x: cx + 150, y: cy + 100 },
+      { variant: 'stone', x: cx - 55, y: cy + 125 },
+      // Food bundles (grain/berries that can be dropped into Granary)
+      { variant: 'food', x: cx - 195, y: cy + 32 },
+      { variant: 'food', x: cx + 125, y: cy - 48 },
     ];
 
-    gameState.world.resources = placements.map((p) => this.createResource(p.variant, p.x, p.y));
+    const list = gameState.world.resources;
+    list.length = 0;
+    for (let i = 0; i < placements.length; i++) {
+      const p = placements[i];
+      list.push(this.createResource(p.variant, p.x, p.y));
+    }
   }
 
   createResource(variant, x, y) {
     const def = RESOURCE_DEFS[variant] || RESOURCE_DEFS.oak;
     return {
       id: `res_${this._nextId++}`,
+      entityType: 'resource',
       variant,
       kind: def.kind,
       spriteKey: def.spriteKey,
@@ -228,41 +350,49 @@ export class WorldSystem {
     };
   }
 
-  spawnDust(x, y, count = 6, color = '#d9cfa3') {
-    for (let i = 0; i < count; i++) {
-      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
-      const speed = 28 + Math.random() * 52;
-      gameState.world.effects.push({
-        type: 'particle',
-        x,
-        y,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed * 0.65 - 12,
-        size: PIXEL_TILE,
-        color,
-        life: 0.35 + Math.random() * 0.2,
-        maxLife: 0.55,
-      });
+  // --- Building & Resource Query Helpers (Zero Allocation) ---
+
+  findBuildingByType(type) {
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      if (buildings[i].type === type) return buildings[i];
     }
+    return null;
   }
 
-  spawnSplash(x, y) {
-    gameState.world.effects.push({
-      type: 'ring',
-      x,
-      y,
-      radius: 8,
-      maxRadius: 42,
-      color: '#a8f0f0',
-      life: 0.5,
-      maxLife: 0.5,
-    });
-    this.spawnDust(x, y, 8, '#c9f7f7');
+  findBuiltHouse() {
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      if (buildings[i].type === 'house' && buildings[i].built) return buildings[i];
+    }
+    return null;
   }
 
-  /**
-   * Finds the topmost grabbable resource at world coordinates (x, y).
-   */
+  findUnfinishedBuilding() {
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      if (!buildings[i].built) return buildings[i];
+    }
+    return null;
+  }
+
+  findNearestResource(x, y, kind) {
+    const resources = gameState.world.resources;
+    let best = null;
+    let bestDist = Infinity;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.grabbed || r.inWater) continue;
+      if (kind && r.kind !== kind) continue;
+      const d = Math.hypot(r.x - x, r.y - y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = r;
+      }
+    }
+    return best;
+  }
+
   findResourceAt(x, y) {
     const resources = gameState.world.resources;
     let best = null;
@@ -270,14 +400,12 @@ export class WorldSystem {
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      // Visual center is slightly above ground anchor (y - z - renderH * 0.42)
       const centerX = r.x;
       const centerY = r.y - r.z - r.renderH * 0.36;
       const dist = Math.hypot(x - centerX, y - centerY);
       const pickRadius = r.hitRadius * 1.2;
 
       if (dist <= pickRadius) {
-        // Favor closer match, with slight preference for foreground (higher y)
         const score = dist - r.y * 0.01;
         if (score < bestScore) {
           bestScore = score;
@@ -289,13 +417,214 @@ export class WorldSystem {
     return best;
   }
 
+  // --- Pooled Visual Effects (Zero GC) ---
+
+  _acquireEffect() {
+    const pool = gameState.world.effects;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) return pool[i];
+    }
+    return null;
+  }
+
+  spawnDust(x, y, count = 6, color = '#d9cfa3') {
+    for (let i = 0; i < count; i++) {
+      const fx = this._acquireEffect();
+      if (!fx) return;
+      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const speed = 26 + Math.random() * 48;
+      fx.active = true;
+      fx.type = 'particle';
+      fx.x = x;
+      fx.y = y;
+      fx.vx = Math.cos(angle) * speed;
+      fx.vy = Math.sin(angle) * speed * 0.65 - 12;
+      fx.size = PIXEL_TILE;
+      fx.color = color;
+      fx.life = 0.35 + Math.random() * 0.2;
+      fx.maxLife = 0.55;
+    }
+  }
+
+  spawnSpark(x, y, color = '#80f5ff') {
+    const fx = this._acquireEffect();
+    if (!fx) return;
+    fx.active = true;
+    fx.type = 'spark';
+    fx.x = x;
+    fx.y = y;
+    fx.vx = (Math.random() - 0.5) * 14;
+    fx.vy = -26 - Math.random() * 14;
+    fx.size = 4;
+    fx.color = color;
+    fx.life = 0.75;
+    fx.maxLife = 0.75;
+  }
+
+  spawnHeart(x, y) {
+    const fx = this._acquireEffect();
+    if (!fx) return;
+    fx.active = true;
+    fx.type = 'heart';
+    fx.x = x;
+    fx.y = y;
+    fx.vx = (Math.random() - 0.5) * 18;
+    fx.vy = -28 - Math.random() * 12;
+    fx.size = 4;
+    fx.color = '#ff6b81';
+    fx.life = 0.9;
+    fx.maxLife = 0.9;
+  }
+
+  spawnStar(x, y) {
+    const fx = this._acquireEffect();
+    if (!fx) return;
+    fx.active = true;
+    fx.type = 'star';
+    fx.x = x;
+    fx.y = y;
+    fx.vx = (Math.random() - 0.5) * 34;
+    fx.vy = -24 - Math.random() * 14;
+    fx.size = 4;
+    fx.color = '#ffd54f';
+    fx.life = 0.75;
+    fx.maxLife = 0.75;
+  }
+
+  spawnRaindrop(x, y) {
+    const fx = this._acquireEffect();
+    if (!fx) return;
+    fx.active = true;
+    fx.type = 'raindrop';
+    fx.x = x;
+    fx.y = y;
+    fx.vx = -22;
+    fx.vy = 230 + Math.random() * 50;
+    fx.size = 2;
+    fx.color = '#a6f4ff';
+    fx.life = 0.42;
+    fx.maxLife = 0.42;
+  }
+
+  spawnFlame(x, y) {
+    const fx = this._acquireEffect();
+    if (!fx) return;
+    fx.active = true;
+    fx.type = 'flame';
+    fx.x = x;
+    fx.y = y;
+    fx.vx = (Math.random() - 0.5) * 24;
+    fx.vy = -48 - Math.random() * 34;
+    fx.size = 5;
+    fx.color = Math.random() > 0.4 ? '#ff7043' : '#ffd54f';
+    fx.life = 0.48 + Math.random() * 0.22;
+    fx.maxLife = 0.7;
+  }
+
+  spawnSplash(x, y) {
+    const fx = this._acquireEffect();
+    if (fx) {
+      fx.active = true;
+      fx.type = 'ring';
+      fx.x = x;
+      fx.y = y;
+      fx.radius = 8;
+      fx.maxRadius = 42;
+      fx.color = '#a8f0f0';
+      fx.life = 0.5;
+      fx.maxLife = 0.5;
+    }
+    this.spawnDust(x, y, 7, '#c9f7f7');
+  }
+
+  /**
+   * Checks if a landed resource was dropped onto a construction site or the Granary.
+   * If delivered, boosts building progress / village storage, emits belief event,
+   * and respawns the resource cleanly on the island outskirts.
+   */
+  _tryDeliverResource(r) {
+    const buildings = gameState.world.buildings;
+
+    // 1. Check unfinished building (accepts wood or stone)
+    if (r.kind === 'wood' || r.kind === 'stone') {
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (!b.built && Math.hypot(r.x - b.x, r.y - b.y) <= DELIVERY_RADIUS) {
+          b.progress = Math.min(b.maxProgress, b.progress + 25);
+          this.spawnDust(b.x, b.y - 6, 8, '#fff2a6');
+          this.spawnSpark(b.x, b.y - 36, '#ffe885');
+
+          this._deliveredPayload.resource = r;
+          this._deliveredPayload.building = b;
+          this._deliveredPayload.x = b.x;
+          this._deliveredPayload.y = b.y;
+          this._deliveredPayload.amount = 14;
+          eventBus.emit('village:resourceDelivered', this._deliveredPayload);
+
+          if (b.progress >= b.maxProgress && !b.built) {
+            b.built = true;
+            this.spawnDust(b.x, b.y, 12, '#ffffff');
+            this._buildCompletePayload.building = b;
+            eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
+          }
+
+          this._relocateResourceToOutskirts(r);
+          return true;
+        }
+      }
+    }
+
+    // 2. Check Granary (accepts food, wood, or stone)
+    const granary = this.findBuildingByType('granary');
+    if (granary && Math.hypot(r.x - granary.x, r.y - granary.y) <= DELIVERY_RADIUS) {
+      if (r.kind === 'food') {
+        gameState.village.food += 35;
+      } else if (r.kind === 'wood') {
+        gameState.village.wood += 18;
+      } else if (r.kind === 'stone') {
+        gameState.village.stone += 15;
+      }
+
+      this.spawnDust(granary.x, granary.y - 4, 7, '#ffe082');
+      this.spawnSpark(granary.x, granary.y - 36, '#80f5ff');
+
+      this._deliveredPayload.resource = r;
+      this._deliveredPayload.building = granary;
+      this._deliveredPayload.x = granary.x;
+      this._deliveredPayload.y = granary.y;
+      this._deliveredPayload.amount = 12;
+      eventBus.emit('village:resourceDelivered', this._deliveredPayload);
+
+      this._relocateResourceToOutskirts(r);
+      return true;
+    }
+
+    return false;
+  }
+
+  _relocateResourceToOutskirts(r) {
+    const { cx, cy, rx, ry } = gameState.world.island;
+    const angle = Math.random() * Math.PI * 2;
+    const dist = 0.62 + Math.random() * 0.18;
+    r.x = cx + Math.cos(angle) * rx * dist;
+    r.y = cy + Math.sin(angle) * ry * dist;
+    r.z = 0;
+    r.vx = 0;
+    r.vy = 0;
+    r.vz = 0;
+    r.angle = 0;
+    r.angularVel = 0;
+    r.scaleX = 0.7;
+    r.scaleY = 1.25;
+    this.spawnDust(r.x, r.y, 4, '#a5d6a7');
+  }
+
   update(dt) {
     const resources = gameState.world.resources;
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
 
-      // Recover squash-and-stretch smoothly
       r.scaleX += (1 - r.scaleX) * Math.min(1, dt * 12);
       r.scaleY += (1 - r.scaleY) * Math.min(1, dt * 12);
 
@@ -304,7 +633,6 @@ export class WorldSystem {
         continue;
       }
 
-      // Integrate 2.5D kinematics
       if (r.z > 0 || r.vz > 0) {
         r.vz -= GRAVITY * dt;
         r.z += r.vz * dt;
@@ -312,12 +640,10 @@ export class WorldSystem {
         r.y += r.vy * dt;
         r.angle += r.angularVel * dt;
 
-        // Air drag
         const airDrag = Math.exp(-0.55 * dt);
         r.vx *= airDrag;
         r.vy *= airDrag;
 
-        // Ground impact
         if (r.z <= 0) {
           r.z = 0;
           const impactSpeed = Math.abs(r.vz);
@@ -330,9 +656,13 @@ export class WorldSystem {
             r.angularVel = 0;
             r.angle = 0;
             this.spawnSplash(r.x, r.y);
-            eventBus.emit('world:resourceSplash', { resource: r });
+            this._splashPayload.resource = r;
+            eventBus.emit('world:resourceSplash', this._splashPayload);
           } else {
             r.inWater = false;
+            if (this._tryDeliverResource(r)) {
+              continue;
+            }
             if (impactSpeed > 155) {
               r.vz = impactSpeed * r.bounce;
               r.vx *= 0.72;
@@ -341,7 +671,6 @@ export class WorldSystem {
               r.scaleX = 1.18;
               r.scaleY = 0.84;
               this.spawnDust(r.x, r.y, 6, '#e2d8aa');
-              eventBus.emit('world:resourceBounce', { resource: r, impactSpeed });
             } else {
               r.vz = 0;
               r.angularVel = 0;
@@ -350,12 +679,12 @@ export class WorldSystem {
                 r.scaleY = 0.92;
                 this.spawnDust(r.x, r.y, 4, '#d9cfa3');
               }
-              eventBus.emit('world:resourceLanded', { resource: r });
+              this._landedPayload.resource = r;
+              eventBus.emit('world:resourceLanded', this._landedPayload);
             }
           }
         }
       } else {
-        // Resting or sliding on ground / floating in water
         r.x += r.vx * dt;
         r.y += r.vy * dt;
         r.angle += (0 - r.angle) * Math.min(1, dt * 14);
@@ -367,14 +696,17 @@ export class WorldSystem {
         if (Math.abs(r.vx) < 3) r.vx = 0;
         if (Math.abs(r.vy) < 3) r.vy = 0;
 
-        // Check if slid off island into water
+        // If sliding into a building, deliver it cleanly
+        if ((Math.abs(r.vx) > 8 || Math.abs(r.vy) > 8) && this._tryDeliverResource(r)) {
+          continue;
+        }
+
         const onIsland = this.isPointOnIsland(r.x, r.y);
         if (!onIsland) {
           if (!r.inWater) {
             r.inWater = true;
             this.spawnSplash(r.x, r.y);
           }
-          // Gently wash back onto the sandy shore so resources stay playable
           const { cx, cy } = gameState.world.island;
           const toCenterX = cx - r.x;
           const toCenterY = cy - r.y;
@@ -386,7 +718,6 @@ export class WorldSystem {
         }
       }
 
-      // Clamp softly inside world bounds
       const pad = 28;
       if (r.x < pad) {
         r.x = pad;
@@ -408,9 +739,6 @@ export class WorldSystem {
     this._updateEffects(dt);
   }
 
-  /**
-   * Soft separation + knock impulse when a fast-moving resource hits another resource on the ground.
-   */
   _resolveResourceCollisions() {
     const resources = gameState.world.resources;
     for (let i = 0; i < resources.length; i++) {
@@ -437,12 +765,11 @@ export class WorldSystem {
           b.x += nx * overlap * (a.mass / totalMass);
           b.y += ny * overlap * (a.mass / totalMass);
 
-          // Transfer momentum if one is sliding/bouncing into the other
           const rvx = b.vx - a.vx;
           const rvy = b.vy - a.vy;
           const relNormal = rvx * nx + rvy * ny;
           if (relNormal < 0) {
-            const impulse = -(1 + 0.35) * relNormal / (1 / a.mass + 1 / b.mass);
+            const impulse = (-(1 + 0.35) * relNormal) / (1 / a.mass + 1 / b.mass);
             a.vx -= (impulse / a.mass) * nx;
             a.vy -= (impulse / a.mass) * ny;
             b.vx += (impulse / b.mass) * nx;
@@ -458,19 +785,30 @@ export class WorldSystem {
   }
 
   _updateEffects(dt) {
-    const effects = gameState.world.effects;
-    for (let i = effects.length - 1; i >= 0; i--) {
-      const fx = effects[i];
+    const pool = gameState.world.effects;
+    for (let i = 0; i < pool.length; i++) {
+      const fx = pool[i];
+      if (!fx.active) continue;
       fx.life -= dt;
       if (fx.life <= 0) {
-        effects.splice(i, 1);
+        fx.active = false;
         continue;
       }
       if (fx.type === 'particle') {
         fx.x += fx.vx * dt;
         fx.y += fx.vy * dt;
-        fx.vx *= Math.exp(-4 * dt);
-        fx.vy *= Math.exp(-4 * dt);
+        const drag = Math.exp(-4 * dt);
+        fx.vx *= drag;
+        fx.vy *= drag;
+      } else if (
+        fx.type === 'spark' ||
+        fx.type === 'heart' ||
+        fx.type === 'star' ||
+        fx.type === 'raindrop' ||
+        fx.type === 'flame'
+      ) {
+        fx.x += fx.vx * dt;
+        fx.y += fx.vy * dt;
       } else if (fx.type === 'ring') {
         const progress = 1 - fx.life / fx.maxLife;
         fx.radius = 8 + (fx.maxRadius - 8) * progress;
@@ -484,29 +822,89 @@ export class WorldSystem {
       ctx.drawImage(this.terrainCanvas, 0, 0);
     }
 
-    // 2. Animated pixel ocean glints
+    // 2. Animated ocean wave glints
     this._renderWaves(ctx);
 
-    // 3. Water splash rings (underneath objects)
-    this._renderRings(ctx);
+    // 3. Influence Ring on ground around the Shrine
+    this._renderInfluenceRing(ctx);
 
-    // 4. Depth-sorted resources (y ascending; grabbed resource renders on top)
-    const sorted = [...gameState.world.resources].sort((a, b) => {
-      if (a.grabbed !== b.grabbed) return a.grabbed ? 1 : -1;
-      return a.y - b.y;
-    });
-
-    for (let i = 0; i < sorted.length; i++) {
-      this._renderResource(ctx, sorted[i]);
+    // 3b. Active Miracle ground zones (Rain hydration / Fire scorch)
+    if (this._miracleRenderer) {
+      this._miracleRenderer.renderZones(ctx);
     }
 
-    // 5. Dust & splash particles
+    // 4. Water splash rings
+    this._renderRings(ctx);
+
+    // 5. Unified Y-sorted draw pass (buildings + resources + villagers + creature, zero allocation)
+    const list = this._renderList;
+    list.length = 0;
+
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) list.push(buildings[i]);
+
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) list.push(resources[i]);
+
+    const villagers = gameState.village.villagers;
+    for (let i = 0; i < villagers.length; i++) list.push(villagers[i]);
+
+    if (gameState.creature) list.push(gameState.creature);
+
+    list.sort(compareRenderOrder);
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (item.entityType === 'building') {
+        this._renderBuilding(ctx, item);
+      } else if (item.entityType === 'villager') {
+        if (this._villagerRenderer) {
+          this._villagerRenderer.renderVillager(ctx, item);
+        }
+      } else if (item.entityType === 'creature') {
+        if (this._creatureRenderer) {
+          this._creatureRenderer.renderCreature(ctx, item);
+        }
+      } else {
+        this._renderResource(ctx, item);
+      }
+    }
+
+    // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
+  }
+
+  _renderInfluenceRing(ctx) {
+    const shrine = this.findBuildingByType('shrine');
+    const cx = shrine ? shrine.x : gameState.world.island.cx;
+    const cy = shrine ? shrine.y : gameState.world.island.cy;
+    const belief = gameState.belief;
+    const rx = belief.influenceRadius;
+    const ry = rx * 0.62;
+
+    const pulseAlpha = 0.28 + Math.sin(gameState.time * 2.4) * 0.08 + belief.pulse * 0.3;
+
+    ctx.save();
+    // Soft translucent divine aura inside ring edge
+    ctx.strokeStyle = `rgba(128, 245, 255, ${(pulseAlpha * 0.45).toFixed(2)})`;
+    ctx.lineWidth = 6 + belief.pulse * 3;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Crisp inner golden-cyan dashed boundary
+    ctx.strokeStyle = `rgba(255, 246, 186, ${Math.min(0.9, pulseAlpha + 0.2).toFixed(2)})`;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.lineDashOffset = -gameState.time * 14;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
   }
 
   _renderWaves(ctx) {
     const t = gameState.time;
-    ctx.fillStyle = 'rgba(182, 238, 245, 0.35)';
     for (let i = 0; i < this.waveSeeds.length; i++) {
       const w = this.waveSeeds[i];
       const offset = Math.round(Math.sin(t * 1.4 + w.phase) * 6);
@@ -517,10 +915,10 @@ export class WorldSystem {
   }
 
   _renderRings(ctx) {
-    const effects = gameState.world.effects;
-    for (let i = 0; i < effects.length; i++) {
-      const fx = effects[i];
-      if (fx.type !== 'ring') continue;
+    const pool = gameState.world.effects;
+    for (let i = 0; i < pool.length; i++) {
+      const fx = pool[i];
+      if (!fx.active || fx.type !== 'ring') continue;
       const alpha = Math.max(0, fx.life / fx.maxLife);
       ctx.save();
       ctx.strokeStyle = `rgba(190, 248, 248, ${(alpha * 0.85).toFixed(2)})`;
@@ -533,26 +931,110 @@ export class WorldSystem {
   }
 
   _renderParticles(ctx) {
-    const effects = gameState.world.effects;
-    for (let i = 0; i < effects.length; i++) {
-      const fx = effects[i];
-      if (fx.type !== 'particle') continue;
+    const pool = gameState.world.effects;
+    for (let i = 0; i < pool.length; i++) {
+      const fx = pool[i];
+      if (!fx.active || fx.type === 'ring') continue;
       const alpha = Math.max(0, fx.life / fx.maxLife);
       ctx.save();
       ctx.globalAlpha = alpha;
       ctx.fillStyle = fx.color;
-      ctx.fillRect(Math.round(fx.x), Math.round(fx.y), fx.size, fx.size);
+      const px = Math.round(fx.x);
+      const py = Math.round(fx.y);
+      if (fx.type === 'raindrop') {
+        ctx.fillRect(px, py, 2, 9);
+      } else if (fx.type === 'flame') {
+        ctx.fillRect(px - 2, py - 2, fx.size, fx.size);
+        ctx.fillStyle = '#fff59d';
+        ctx.fillRect(px - 1, py - 1, 2, 2);
+      } else if (fx.type === 'spark') {
+        ctx.fillRect(px - 1, py - 4, 2, 8);
+        ctx.fillRect(px - 4, py - 1, 8, 2);
+      } else if (fx.type === 'heart') {
+        ctx.fillRect(px - 4, py - 3, 3, 3);
+        ctx.fillRect(px + 1, py - 3, 3, 3);
+        ctx.fillRect(px - 5, py - 1, 10, 3);
+        ctx.fillRect(px - 3, py + 2, 6, 2);
+        ctx.fillRect(px - 1, py + 4, 2, 2);
+      } else if (fx.type === 'star') {
+        ctx.fillRect(px - 1, py - 5, 2, 10);
+        ctx.fillRect(px - 5, py - 1, 10, 2);
+        ctx.fillRect(px - 3, py - 3, 6, 6);
+      } else {
+        ctx.fillRect(px, py, fx.size, fx.size);
+      }
       ctx.restore();
     }
   }
 
+  _renderBuilding(ctx, b) {
+    // Ground shadow
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 28, 18, 0.3)';
+    ctx.beginPath();
+    ctx.ellipse(b.x, b.y + 4, b.radius * 1.05, b.radius * 0.45, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle drop-zone ring when player is holding a resource
+    if (gameState.godHand.grabbedType === 'resource' && (!b.built || b.type === 'granary')) {
+      ctx.strokeStyle = 'rgba(255, 244, 179, 0.72)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(b.x, b.y + 4, b.radius * 1.35, b.radius * 0.65, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    const img = gameState.assets.images[b.spriteKey];
+
+    ctx.save();
+    ctx.translate(b.x, b.y);
+
+    if (!b.built) {
+      // Unfinished building: foundation + faded ghost sprite + scaffolding
+      ctx.fillStyle = '#8d6e63';
+      ctx.fillRect(-28, -10, 56, 14);
+      ctx.fillStyle = '#bcaaa4';
+      ctx.fillRect(-24, -8, 48, 10);
+
+      const ratio = Math.max(0.15, b.progress / b.maxProgress);
+      if (img && img.complete && img.naturalWidth > 0) {
+        ctx.globalAlpha = 0.35 + ratio * 0.5;
+        ctx.drawImage(img, -b.renderW * 0.5, -b.renderH + 8, b.renderW, b.renderH);
+        ctx.globalAlpha = 1;
+      }
+
+      // Wooden scaffold beams
+      ctx.fillStyle = '#a16b3b';
+      ctx.fillRect(-26, -34, 4, 34);
+      ctx.fillRect(22, -34, 4, 34);
+      ctx.fillRect(-28, -22, 56, 3);
+
+      // Minimal construction progress bar
+      const barW = 44;
+      ctx.fillStyle = 'rgba(13, 27, 42, 0.8)';
+      ctx.fillRect(-barW * 0.5, -b.renderH - 2, barW, 6);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(-barW * 0.5 + 1, -b.renderH - 1, Math.round((barW - 2) * (b.progress / b.maxProgress)), 4);
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, -b.renderW * 0.5, -b.renderH + 8, b.renderW, b.renderH);
+    } else {
+      ctx.fillStyle = '#795548';
+      ctx.fillRect(-24, -44, 48, 44);
+    }
+
+    ctx.restore();
+  }
+
   _renderResource(ctx, r) {
-    const isHovered = gameState.godHand.hoveredId === r.id && !r.grabbed;
+    const isHovered =
+      gameState.godHand.hoveredType === 'resource' &&
+      gameState.godHand.hoveredId === r.id &&
+      !r.grabbed;
     const heightScale = Math.max(0.45, 1 - r.z / 280);
     const shadowAlpha = Math.max(0.12, 0.34 * heightScale);
     const waterBob = r.inWater ? Math.sin(gameState.time * 4.5 + r.bobPhase) * 3 : 0;
 
-    // Ground shadow directly beneath (x, y)
     ctx.save();
     ctx.fillStyle = `rgba(12, 28, 18, ${shadowAlpha.toFixed(2)})`;
     ctx.beginPath();
@@ -567,7 +1049,6 @@ export class WorldSystem {
     );
     ctx.fill();
 
-    // Hover ring feedback so player knows the object is grabbable
     if (isHovered) {
       ctx.strokeStyle = 'rgba(255, 244, 179, 0.85)';
       ctx.lineWidth = 2.5;
@@ -577,10 +1058,9 @@ export class WorldSystem {
     }
     ctx.restore();
 
-    // Sprite anchored at bottom-center (x, y - z)
     const drawX = r.x;
     const drawY = r.y - r.z + waterBob;
-    const img = gameState.assets.images[r.spriteKey];
+    const img = r.spriteKey ? gameState.assets.images[r.spriteKey] : null;
 
     ctx.save();
     ctx.translate(drawX, drawY);
@@ -597,11 +1077,18 @@ export class WorldSystem {
     ctx.restore();
   }
 
-  /**
-   * Pixel-art fallback if an asset PNG is missing or still loading.
-   */
   _renderFallbackSprite(ctx, r) {
-    if (r.kind === 'stone') {
+    if (r.kind === 'food') {
+      // Crisp pixel wheat/grain sack bundle
+      ctx.fillStyle = '#5d4037';
+      ctx.fillRect(-13, -18, 26, 18);
+      ctx.fillStyle = '#e0b354';
+      ctx.fillRect(-11, -16, 22, 14);
+      ctx.fillStyle = '#ffdf85';
+      ctx.fillRect(-8, -19, 16, 6);
+      ctx.fillStyle = '#c0392b';
+      ctx.fillRect(-11, -10, 22, 3);
+    } else if (r.kind === 'stone') {
       ctx.fillStyle = '#5a6b78';
       ctx.fillRect(-20, -28, 40, 26);
       ctx.fillStyle = '#7c92a1';
@@ -609,10 +1096,8 @@ export class WorldSystem {
       ctx.fillStyle = '#59e0ec';
       ctx.fillRect(-4, -30, 8, 12);
     } else {
-      // Trunk
       ctx.fillStyle = '#6b4226';
       ctx.fillRect(-6, -24, 12, 24);
-      // Canopy
       ctx.fillStyle = '#2e7d32';
       ctx.fillRect(-22, -56, 44, 34);
       ctx.fillStyle = '#4caf50';

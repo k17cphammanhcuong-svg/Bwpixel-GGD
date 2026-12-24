@@ -1,0 +1,617 @@
+import { eventBus } from '../core/eventBus.js';
+import { gameState } from '../core/gameState.js';
+
+/**
+ * Miracle System (Milestone 4 — v0.4-miracles).
+ * - Implements a lightweight $1 Unistroke Recognizer (32-point resample + golden-section search)
+ *   supporting 3 mouse & touch friendly gestures:
+ *     1. Circle ('O') -> Rain (cost: 15 Mana)
+ *     2. Zigzag ('Z' / 'V') -> Fireball (cost: 20 Mana)
+ *     3. Spiral ('@') or continuous Plus ('+') -> Food (cost: 18 Mana)
+ * - Uses pre-allocated zone pools and WorldSystem's pooled particles for 60 FPS mobile perf.
+ */
+
+export const MIRACLE_TYPE = Object.freeze({
+  RAIN: 'rain',
+  FIRE: 'fire',
+  FOOD: 'food',
+});
+
+export const MIRACLE_CONFIG = Object.freeze({
+  rain: { cost: 15, color: '#4dd0e1', glow: 'rgba(77, 208, 225, 0.35)', radius: 135, duration: 6.5 },
+  fire: { cost: 20, color: '#ff7043', glow: 'rgba(255, 112, 67, 0.38)', radius: 105, duration: 6.0 },
+  food: { cost: 18, color: '#ffd54f', glow: 'rgba(255, 213, 79, 0.38)', radius: 120, duration: 0 },
+});
+
+const NUM_POINTS = 32;
+const SQUARE_SIZE = 200;
+const HALF_DIAGONAL = 0.5 * Math.hypot(SQUARE_SIZE, SQUARE_SIZE);
+const ANGLE_RANGE = (45 * Math.PI) / 180;
+const ANGLE_PRECISION = (2 * Math.PI) / 180;
+const PHI = 0.5 * (-1 + Math.sqrt(5));
+const MIN_RECOGNIZE_SCORE = 0.62;
+const MIN_STROKE_LENGTH = 52;
+
+// --- Lightweight $1 Unistroke Recognizer Helpers (runs ONLY on gesture release) ---
+
+function pathLength(pts, len) {
+  let d = 0;
+  for (let i = 1; i < len; i++) {
+    d += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+  }
+  return d;
+}
+
+function resample(rawPts, rawLen, n) {
+  const total = pathLength(rawPts, rawLen);
+  const interval = total / (n - 1);
+  let D = 0;
+  const out = [{ x: rawPts[0].x, y: rawPts[0].y }];
+
+  let prevX = rawPts[0].x;
+  let prevY = rawPts[0].y;
+
+  for (let i = 1; i < rawLen; i++) {
+    let curX = rawPts[i].x;
+    let curY = rawPts[i].y;
+    let d = Math.hypot(curX - prevX, curY - prevY);
+
+    while (D + d >= interval && d > 0.0001) {
+      const t = (interval - D) / d;
+      const qx = prevX + t * (curX - prevX);
+      const qy = prevY + t * (curY - prevY);
+      out.push({ x: qx, y: qy });
+      prevX = qx;
+      prevY = qy;
+      d = Math.hypot(curX - prevX, curY - prevY);
+      D = 0;
+      if (out.length === n) return out;
+    }
+    D += d;
+    prevX = curX;
+    prevY = curY;
+  }
+
+  while (out.length < n) {
+    out.push({ x: rawPts[rawLen - 1].x, y: rawPts[rawLen - 1].y });
+  }
+  return out;
+}
+
+function centroid(pts) {
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < pts.length; i++) {
+    x += pts[i].x;
+    y += pts[i].y;
+  }
+  return { x: x / pts.length, y: y / pts.length };
+}
+
+function rotateBy(pts, radians) {
+  const c = centroid(pts);
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const out = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) {
+    const dx = pts[i].x - c.x;
+    const dy = pts[i].y - c.y;
+    out[i] = {
+      x: dx * cos - dy * sin + c.x,
+      y: dx * sin + dy * cos + c.y,
+    };
+  }
+  return out;
+}
+
+function scaleToSquare(pts, size) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    if (pts[i].x < minX) minX = pts[i].x;
+    if (pts[i].x > maxX) maxX = pts[i].x;
+    if (pts[i].y < minY) minY = pts[i].y;
+    if (pts[i].y > maxY) maxY = pts[i].y;
+  }
+  const w = Math.max(12, maxX - minX);
+  const h = Math.max(12, maxY - minY);
+  const out = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) {
+    out[i] = {
+      x: pts[i].x * (size / w),
+      y: pts[i].y * (size / h),
+    };
+  }
+  return out;
+}
+
+function translateToOrigin(pts) {
+  const c = centroid(pts);
+  const out = new Array(pts.length);
+  for (let i = 0; i < pts.length; i++) {
+    out[i] = { x: pts[i].x - c.x, y: pts[i].y - c.y };
+  }
+  return out;
+}
+
+function normalizeStroke(rawPts, rawLen) {
+  let pts = resample(rawPts, rawLen, NUM_POINTS);
+  const c = centroid(pts);
+  const indicativeAngle = Math.atan2(c.y - pts[0].y, c.x - pts[0].x);
+  pts = rotateBy(pts, -indicativeAngle);
+  pts = scaleToSquare(pts, SQUARE_SIZE);
+  pts = translateToOrigin(pts);
+  return pts;
+}
+
+function pathDistance(a, b) {
+  let d = 0;
+  for (let i = 0; i < a.length; i++) {
+    d += Math.hypot(a[i].x - b[i].x, a[i].y - b[i].y);
+  }
+  return d / a.length;
+}
+
+function distanceAtAngle(pts, template, radians) {
+  const rotated = rotateBy(pts, radians);
+  return pathDistance(rotated, template);
+}
+
+function distanceAtBestAngle(pts, template, a, b, threshold) {
+  let x1 = PHI * a + (1 - PHI) * b;
+  let f1 = distanceAtAngle(pts, template, x1);
+  let x2 = (1 - PHI) * a + PHI * b;
+  let f2 = distanceAtAngle(pts, template, x2);
+
+  while (Math.abs(b - a) > threshold) {
+    if (f1 < f2) {
+      b = x2;
+      x2 = x1;
+      f2 = f1;
+      x1 = PHI * a + (1 - PHI) * b;
+      f1 = distanceAtAngle(pts, template, x1);
+    } else {
+      a = x1;
+      x1 = x2;
+      f1 = f2;
+      x2 = (1 - PHI) * a + PHI * b;
+      f2 = distanceAtAngle(pts, template, x2);
+    }
+  }
+  return Math.min(f1, f2);
+}
+
+function buildTemplates() {
+  const templates = [];
+  const add = (name, rawPts) => {
+    templates.push({ name, points: normalizeStroke(rawPts, rawPts.length) });
+  };
+
+  // 1. Rain: Circle ('O') CW & CCW
+  const circleCW = [];
+  const circleCCW = [];
+  for (let i = 0; i <= 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    circleCW.push({ x: Math.cos(a) * 100, y: Math.sin(a) * 100 });
+    circleCCW.push({ x: Math.cos(-a) * 100, y: Math.sin(-a) * 100 });
+  }
+  add(MIRACLE_TYPE.RAIN, circleCW);
+  add(MIRACLE_TYPE.RAIN, circleCCW);
+
+  // 2. Fire: Zigzag ('Z') & Chevron ('V' / '^')
+  add(MIRACLE_TYPE.FIRE, [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 0, y: 100 },
+    { x: 100, y: 100 },
+  ]);
+  add(MIRACLE_TYPE.FIRE, [
+    { x: 100, y: 0 },
+    { x: 0, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+  ]);
+  add(MIRACLE_TYPE.FIRE, [
+    { x: 0, y: 0 },
+    { x: 50, y: 100 },
+    { x: 100, y: 0 },
+  ]);
+  add(MIRACLE_TYPE.FIRE, [
+    { x: 0, y: 100 },
+    { x: 50, y: 0 },
+    { x: 100, y: 100 },
+  ]);
+
+  // 3. Food: Spiral ('@') CW/CCW & Continuous Plus ('+')
+  const spiralCW = [];
+  const spiralCCW = [];
+  for (let i = 0; i <= 36; i++) {
+    const t = i / 36;
+    const r = 100 * (1 - t * 0.85);
+    const a = t * Math.PI * 3.8;
+    spiralCW.push({ x: Math.cos(a) * r, y: Math.sin(a) * r });
+    spiralCCW.push({ x: Math.cos(-a) * r, y: Math.sin(-a) * r });
+  }
+  add(MIRACLE_TYPE.FOOD, spiralCW);
+  add(MIRACLE_TYPE.FOOD, spiralCCW);
+
+  // Continuous '+' (down -> center -> left -> right)
+  add(MIRACLE_TYPE.FOOD, [
+    { x: 50, y: 0 },
+    { x: 50, y: 100 },
+    { x: 50, y: 50 },
+    { x: 0, y: 50 },
+    { x: 100, y: 50 },
+  ]);
+  // Continuous '+' (left -> right -> center -> up -> down)
+  add(MIRACLE_TYPE.FOOD, [
+    { x: 0, y: 50 },
+    { x: 100, y: 50 },
+    { x: 50, y: 50 },
+    { x: 50, y: 0 },
+    { x: 50, y: 100 },
+  ]);
+
+  return templates;
+}
+
+export class MiracleSystem {
+  /**
+   * @param {import('./world.js').WorldSystem} worldSystem
+   * @param {import('./beliefSystem.js').BeliefSystem} beliefSystem
+   */
+  constructor(worldSystem, beliefSystem) {
+    this.world = worldSystem;
+    this.belief = beliefSystem;
+    this.templates = buildTemplates();
+
+    // Pre-allocated event payloads (zero GC in update loop)
+    this._castPayload = { type: null, x: 0, y: 0, radius: 120 };
+    this._alignPayload = { delta: 0, reason: '' };
+    this._fearBeliefPayload = { amount: 8 };
+  }
+
+  init() {
+    // Nothing additional needed; pools are pre-allocated in gameState.
+  }
+
+  /**
+   * Recognizes the drawn stroke using $1 Unistroke Recognizer.
+   * Returns { name, score } or null if unrecognized / too short.
+   */
+  recognizeStroke(strokePts, strokeLen) {
+    if (strokeLen < 3) return null;
+    if (pathLength(strokePts, strokeLen) < MIN_STROKE_LENGTH) return null;
+
+    const candidate = normalizeStroke(strokePts, strokeLen);
+    let bestDist = Infinity;
+    let bestName = null;
+
+    for (let i = 0; i < this.templates.length; i++) {
+      const tpl = this.templates[i];
+      const d = distanceAtBestAngle(
+        candidate,
+        tpl.points,
+        -ANGLE_RANGE,
+        ANGLE_RANGE,
+        ANGLE_PRECISION
+      );
+      if (d < bestDist) {
+        bestDist = d;
+        bestName = tpl.name;
+      }
+    }
+
+    const score = 1 - bestDist / HALF_DIAGONAL;
+    if (score >= MIN_RECOGNIZE_SCORE && bestName) {
+      return { name: bestName, score };
+    }
+    return null;
+  }
+
+  /**
+   * Called by GodHandSystem when the player finishes drawing a gesture.
+   * If recognized and Mana is sufficient, deducts Mana and charges the miracle into the God Hand.
+   */
+  tryChargeFromStroke() {
+    const m = gameState.miracle;
+    const result = this.recognizeStroke(m.stroke, m.strokeLen);
+    m.strokeLen = 0;
+
+    if (!result) return null;
+
+    const cfg = MIRACLE_CONFIG[result.name];
+    if (!cfg) return null;
+
+    if (!this.belief.spendMana(cfg.cost)) {
+      // Insufficient Mana feedback puff
+      m.feedbackTimer = 0.55;
+      m.feedbackColor = '#ef5350';
+      this.world.spawnDust(gameState.godHand.x, gameState.godHand.y, 6, '#ef5350');
+      return null;
+    }
+
+    gameState.godHand.chargedMiracle = result.name;
+    m.lastRecognized = result.name;
+    m.feedbackTimer = 0.85;
+    m.feedbackColor = cfg.color;
+
+    this.world.spawnSpark(gameState.godHand.x, gameState.godHand.y - 12, cfg.color);
+    this.world.spawnSpark(gameState.godHand.x + 12, gameState.godHand.y - 6, '#ffffff');
+    return result.name;
+  }
+
+  /**
+   * Casts the currently charged miracle at world coordinates (x, y).
+   */
+  castMiracle(type, x, y) {
+    const cfg = MIRACLE_CONFIG[type];
+    if (!cfg) return false;
+
+    if (type === MIRACLE_TYPE.RAIN) {
+      this._castRain(x, y, cfg);
+    } else if (type === MIRACLE_TYPE.FIRE) {
+      this._castFire(x, y, cfg);
+    } else if (type === MIRACLE_TYPE.FOOD) {
+      this._castFood(x, y, cfg);
+    }
+
+    this._castPayload.type = type;
+    this._castPayload.x = x;
+    this._castPayload.y = y;
+    this._castPayload.radius = cfg.radius;
+    eventBus.emit('MIRACLE_CAST', this._castPayload);
+
+    return true;
+  }
+
+  _acquireZone() {
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      if (!zones[i].active) return zones[i];
+    }
+    // Recycle oldest zone if pool is full
+    return zones[0];
+  }
+
+  _castRain(x, y, cfg) {
+    // Extinguish any active fire zones within range!
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.active && z.type === MIRACLE_TYPE.FIRE) {
+        if (Math.hypot(z.x - x, z.y - y) <= cfg.radius + z.radius) {
+          z.active = false;
+          this.world.spawnDust(z.x, z.y, 10, '#e0f7fa');
+        }
+      }
+    }
+
+    const zone = this._acquireZone();
+    zone.active = true;
+    zone.type = MIRACLE_TYPE.RAIN;
+    zone.x = x;
+    zone.y = y;
+    zone.radius = cfg.radius;
+    zone.life = cfg.duration;
+    zone.maxLife = cfg.duration;
+    zone.tickTimer = 0.8;
+    zone.effectTimer = 0;
+
+    this.world.spawnSpark(x, y - 24, '#80f5ff');
+    this._alignPayload.delta = 6;
+    this._alignPayload.reason = 'miracle_rain';
+    eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+  }
+
+  _castFire(x, y, cfg) {
+    const zone = this._acquireZone();
+    zone.active = true;
+    zone.type = MIRACLE_TYPE.FIRE;
+    zone.x = x;
+    zone.y = y;
+    zone.radius = cfg.radius;
+    zone.life = cfg.duration;
+    zone.maxLife = cfg.duration;
+    zone.tickTimer = 1.0;
+    zone.effectTimer = 0;
+
+    // Immediate fiery impact burst
+    for (let i = 0; i < 8; i++) {
+      this.world.spawnFlame(
+        x + (Math.random() - 0.5) * 48,
+        y + (Math.random() - 0.5) * 28
+      );
+    }
+    this.world.spawnDust(x, y, 7, '#ffab91');
+
+    // Fire shifts alignment Evil AND generates Belief from Dread/Fear
+    this._alignPayload.delta = -12;
+    this._alignPayload.reason = 'miracle_fire';
+    eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+
+    this._fearBeliefPayload.amount = 8;
+    eventBus.emit('MIRACLE_FEAR_BELIEF', this._fearBeliefPayload);
+  }
+
+  _castFood(x, y) {
+    // Spawn a fresh grabbable food bundle on land (if island has room) + refill village food
+    if (this.world.isPointOnIsland(x, y) && gameState.world.resources.length < 18) {
+      const foodRes = this.world.createResource('food', x, y);
+      foodRes.z = 26;
+      foodRes.vz = 60;
+      foodRes.scaleX = 0.8;
+      foodRes.scaleY = 1.25;
+      gameState.world.resources.push(foodRes);
+    }
+    gameState.village.food += 30;
+
+    this.world.spawnSpark(x, y - 22, '#ffd54f');
+    this.world.spawnSpark(x - 14, y - 14, '#fff59d');
+    this.world.spawnSpark(x + 14, y - 14, '#fff59d');
+    this.world.spawnDust(x, y, 6, '#ffe082');
+
+    this._alignPayload.delta = 8;
+    this._alignPayload.reason = 'miracle_food';
+    eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+  }
+
+  update(dt) {
+    const m = gameState.miracle;
+    if (m.feedbackTimer > 0) {
+      m.feedbackTimer = Math.max(0, m.feedbackTimer - dt);
+    }
+
+    const zones = m.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (!z.active) continue;
+
+      z.life -= dt;
+      if (z.life <= 0) {
+        z.active = false;
+        continue;
+      }
+
+      // Lightweight pooled particle spawning (capped for 60 FPS mobile)
+      z.effectTimer -= dt;
+      if (z.effectTimer <= 0) {
+        if (z.type === MIRACLE_TYPE.RAIN) {
+          z.effectTimer = 0.045;
+          const rx = z.x + (Math.random() - 0.5) * z.radius * 1.45;
+          const ry = z.y + (Math.random() - 0.5) * z.radius * 0.85;
+          this.world.spawnRaindrop(rx, ry - 90);
+        } else if (z.type === MIRACLE_TYPE.FIRE) {
+          z.effectTimer = 0.055;
+          const fx = z.x + (Math.random() - 0.5) * z.radius * 1.1;
+          const fy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
+          this.world.spawnFlame(fx, fy);
+        }
+      }
+
+      // Periodic gameplay ticks (tree growth for Rain, scorch pulse for Fire)
+      z.tickTimer -= dt;
+      if (z.tickTimer <= 0) {
+        if (z.type === MIRACLE_TYPE.RAIN) {
+          z.tickTimer = 1.9;
+          this._tickRainGrowth(z);
+        } else if (z.type === MIRACLE_TYPE.FIRE) {
+          z.tickTimer = 1.6;
+          this._tickFireScorch(z);
+        }
+      }
+    }
+  }
+
+  _tickRainGrowth(z) {
+    // Hydrate nearby trees with a happy lush growth bounce
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind === 'wood' && Math.hypot(r.x - z.x, r.y - z.y) <= z.radius) {
+        r.scaleX = 1.14;
+        r.scaleY = 0.88;
+        this.world.spawnSpark(r.x, r.y - 46, '#a5d6a7');
+      }
+    }
+
+    // Sprout a new oak tree if space permits on the island
+    if (resources.length < 16 && this.world.isPointOnIsland(z.x, z.y)) {
+      const sx = z.x + (Math.random() - 0.5) * 70;
+      const sy = z.y + (Math.random() - 0.5) * 44;
+      if (this.world.isPointOnIsland(sx, sy)) {
+        const sapling = this.world.createResource('oak', sx, sy);
+        sapling.scaleX = 0.6;
+        sapling.scaleY = 1.3;
+        resources.push(sapling);
+        this.world.spawnDust(sx, sy, 5, '#81c784');
+      }
+    }
+  }
+
+  _tickFireScorch(z) {
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind === 'wood' && Math.hypot(r.x - z.x, r.y - z.y) <= z.radius) {
+        r.scaleX = 0.9;
+        r.scaleY = 1.1;
+        this.world.spawnFlame(r.x, r.y - 24);
+      }
+    }
+  }
+
+  /**
+   * Renders ground overlays for active Rain/Fire zones (called underneath entities).
+   */
+  renderZones(ctx) {
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (!z.active) continue;
+
+      const fade = Math.min(1, z.life / 1.0);
+      ctx.save();
+      if (z.type === MIRACLE_TYPE.RAIN) {
+        // Hydrated moist soil tint
+        ctx.fillStyle = `rgba(38, 166, 154, ${(0.22 * fade).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(z.x, z.y, z.radius * 0.85, z.radius * 0.52, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Soft pixel rain cloud shadow overhead
+        ctx.fillStyle = `rgba(22, 48, 72, ${(0.28 * fade).toFixed(2)})`;
+        ctx.fillRect(Math.round(z.x - 42), Math.round(z.y - 108), 84, 18);
+        ctx.fillRect(Math.round(z.x - 30), Math.round(z.y - 118), 60, 12);
+      } else if (z.type === MIRACLE_TYPE.FIRE) {
+        // Scorched glowing ember ring
+        ctx.fillStyle = `rgba(255, 87, 34, ${(0.26 * fade).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(z.x, z.y, z.radius * 0.72, z.radius * 0.44, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 183, 77, ${(0.55 * fade).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Renders the glowing pixel-art gesture stroke while drawing a Miracle.
+   */
+  renderStroke(ctx) {
+    const m = gameState.miracle;
+    const len = m.strokeLen;
+    if (len < 2) return;
+
+    const pts = m.stroke;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Outer soft magic glow
+    ctx.strokeStyle = 'rgba(128, 245, 255, 0.35)';
+    ctx.lineWidth = 10;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < len; i++) {
+      ctx.lineTo(pts[i].x, pts[i].y);
+    }
+    ctx.stroke();
+
+    // Inner crisp pixel-bright core
+    ctx.strokeStyle = '#fff9c4';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Sparkle pixels along the stroke
+    ctx.fillStyle = '#80f5ff';
+    for (let i = 0; i < len; i += 4) {
+      ctx.fillRect(Math.round(pts[i].x - 2), Math.round(pts[i].y - 2), 4, 4);
+    }
+    ctx.restore();
+  }
+}

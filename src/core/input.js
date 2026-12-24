@@ -3,14 +3,10 @@ import { gameState } from './gameState.js';
 
 /**
  * Unified Pointer Input Controller (PC Mouse + Mobile Touch).
+ * - Supports primary button (left click / touch) AND secondary button (right click on PC)
+ *   for effortless DrawMiracle gesture drawing.
  * - Converts screen coordinates into World coordinates.
- * - Tracks a short rolling sample buffer to compute accurate throw inertia
- *   (flick velocity in world px/sec) on release.
- * - Emits normalized events through eventBus:
- *   - 'input:down'
- *   - 'input:move'
- *   - 'input:up'
- *   - 'input:cancel'
+ * - Tracks a short rolling sample buffer for throw inertia.
  */
 
 const VELOCITY_WINDOW_MS = 95;
@@ -24,6 +20,7 @@ export class InputController {
   constructor(canvas) {
     this.canvas = canvas;
     this.activePointerId = null;
+    this.activeButton = 0;
     this.isDown = false;
     this.pointerType = 'mouse';
     /** @type {Array<{x: number, y: number, t: number}>} */
@@ -62,11 +59,6 @@ export class InputController {
     c.removeEventListener('touchmove', this._onTouchMove);
   }
 
-  /**
-   * Convert client coordinates to World coordinates using current viewport transform.
-   * Applies a slight upward offset for touch pointers so the user's finger doesn't
-   * occlude the resource they are grabbing.
-   */
   screenToWorld(clientX, clientY, pointerType) {
     const rect = this.canvas.getBoundingClientRect();
     const sx = clientX - rect.left;
@@ -91,9 +83,6 @@ export class InputController {
     }
   }
 
-  /**
-   * Computes smoothed release velocity in world pixels per second.
-   */
   _computeVelocity(now) {
     const cutoff = now - VELOCITY_WINDOW_MS;
     const recent = this.samples.filter((s) => s.t >= cutoff);
@@ -115,21 +104,21 @@ export class InputController {
   }
 
   _onPointerDown(e) {
-    // Only handle primary button for mouse; ignore secondary clicks.
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    // Ignore additional fingers while an interaction is already active.
+    // Allow left click (0) and right click (2) on mouse; ignore middle/aux buttons.
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
     if (this.isDown && this.activePointerId !== null) return;
 
     e.preventDefault();
     this.isDown = true;
     this.activePointerId = e.pointerId;
+    this.activeButton = e.pointerType === 'mouse' ? e.button : 0;
     this.pointerType = e.pointerType || 'mouse';
 
     if (this.canvas.setPointerCapture) {
       try {
         this.canvas.setPointerCapture(e.pointerId);
       } catch {
-        // Ignore if pointer capture is unsupported or already released.
+        // Ignore if unsupported
       }
     }
 
@@ -141,6 +130,7 @@ export class InputController {
     eventBus.emit('input:down', {
       x: pos.x,
       y: pos.y,
+      button: this.activeButton,
       pointerType: this.pointerType,
       pointerId: e.pointerId,
       time: now,
@@ -148,7 +138,6 @@ export class InputController {
   }
 
   _onPointerMove(e) {
-    // If dragging, only track the active pointer.
     if (this.isDown && e.pointerId !== this.activePointerId) return;
 
     const pointerType = e.pointerType || 'mouse';
@@ -164,6 +153,7 @@ export class InputController {
       x: pos.x,
       y: pos.y,
       isDown: this.isDown,
+      button: this.activeButton,
       pointerType,
       pointerId: e.pointerId,
       time: now,
@@ -179,14 +169,16 @@ export class InputController {
     this._recordSample(pos.x, pos.y, now);
     const velocity = this._computeVelocity(now);
 
+    const releasedButton = this.activeButton;
     this.isDown = false;
     this.activePointerId = null;
+    this.activeButton = 0;
 
     if (this.canvas.releasePointerCapture) {
       try {
         this.canvas.releasePointerCapture(e.pointerId);
       } catch {
-        // Ignore if not captured.
+        // Ignore
       }
     }
 
@@ -196,6 +188,7 @@ export class InputController {
       vx: velocity.vx,
       vy: velocity.vy,
       speed: velocity.speed,
+      button: releasedButton,
       pointerType: this.pointerType,
       pointerId: e.pointerId,
       time: now,
@@ -209,6 +202,7 @@ export class InputController {
 
     this.isDown = false;
     this.activePointerId = null;
+    this.activeButton = 0;
     this.samples = [];
 
     eventBus.emit('input:cancel', {

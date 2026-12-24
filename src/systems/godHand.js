@@ -1,26 +1,55 @@
 import { eventBus } from '../core/eventBus.js';
-import { gameState, HAND_STATE } from '../core/gameState.js';
+import { gameState, HAND_STATE, MAX_STROKE_POINTS } from '../core/gameState.js';
+import { MIRACLE_CONFIG } from './miracleSystem.js';
 
 /**
- * God Hand System (Milestone 1 — v0.1-godhand).
- * State Machine: Idle -> Grab -> Throw -> Idle.
- * Handles grabbing resources, dragging them smoothly in 2.5D space,
- * and throwing them with physics inertia on fast release.
+ * God Hand System (Milestone 4 — v0.4-miracles).
+ * State Machine: Idle -> Grab -> Throw / Pet / Slap / DrawMiracle -> Idle.
+ * - Supports drawing Miracles via right-click drag (PC) OR dragging on empty ground (PC & Mobile).
+ * - Charges recognized miracle into the God Hand palm; next click/tap casts it on the map.
+ * - Zero allocations in update() and render().
  */
 
 const GRAB_ALTITUDE = 42;
 const THROW_SPEED_THRESHOLD = 165;
 const MAX_THROW_SPEED = 1150;
 const THROW_ANIM_DURATION = 0.22;
+const PET_ANIM_DURATION = 0.45;
+const SLAP_ANIM_DURATION = 0.28;
+const STROKE_MIN_STEP_SQ = 36; // 6px minimum spacing between stroke points
 
 export class GodHandSystem {
   /**
    * @param {import('./world.js').WorldSystem} worldSystem
+   * @param {import('../entities/villagerAI.js').VillagerAISystem} villagerSystem
+   * @param {import('../entities/creatureAI.js').CreatureAISystem} creatureSystem
+   * @param {import('./miracleSystem.js').MiracleSystem} miracleSystem
    */
-  constructor(worldSystem) {
+  constructor(worldSystem, villagerSystem, creatureSystem, miracleSystem) {
     this.world = worldSystem;
+    this.villagers = villagerSystem;
+    this.creature = creatureSystem;
+    this.miracle = miracleSystem;
     this._prevHandX = gameState.godHand.x;
     this._dragVelX = 0;
+
+    // Pet / Slap gesture state
+    this._lastMoveX = 0;
+    this._lastMoveY = 0;
+    this._lastMoveT = 0;
+    this._rubDir = 0;
+    this._rubReversals = 0;
+    this._rubDist = 0;
+    this._slapDist = 0;
+    this._creatureCooldown = 0;
+    this._slapDir = 1;
+
+    // Pre-allocated event payloads (zero GC)
+    this._grabPayload = { target: null, resource: null, targetType: null, x: 0, y: 0 };
+    this._throwPayload = { target: null, resource: null, targetType: null, vx: 0, vy: 0, vz: 0, speed: 0 };
+    this._dropPayload = { target: null, resource: null, targetType: null };
+    this._petPayload = { x: 0, y: 0 };
+    this._slapPayload = { x: 0, y: 0, vx: 0, vy: 0 };
   }
 
   init() {
@@ -32,14 +61,69 @@ export class GodHandSystem {
       if (gameState.godHand.state === HAND_STATE.IDLE) {
         gameState.godHand.visible = false;
         gameState.godHand.hoveredId = null;
+        gameState.godHand.hoveredType = null;
       }
+      this._resetCreatureGesture();
     });
   }
 
-  _getGrabbedResource() {
-    const id = gameState.godHand.grabbedId;
-    if (!id) return null;
-    return gameState.world.resources.find((r) => r.id === id) || null;
+  _resetCreatureGesture() {
+    this._rubDir = 0;
+    this._rubReversals = 0;
+    this._rubDist = 0;
+    this._slapDist = 0;
+  }
+
+  _beginDrawMiracle(x, y) {
+    const hand = gameState.godHand;
+    hand.state = HAND_STATE.DRAW_MIRACLE;
+    hand.hoveredId = null;
+    hand.hoveredType = null;
+    const m = gameState.miracle;
+    m.stroke[0].x = x;
+    m.stroke[0].y = y;
+    m.strokeLen = 1;
+  }
+
+  _appendStrokePoint(x, y) {
+    const m = gameState.miracle;
+    if (m.strokeLen <= 0 || m.strokeLen >= MAX_STROKE_POINTS) return;
+    const prev = m.stroke[m.strokeLen - 1];
+    const dx = x - prev.x;
+    const dy = y - prev.y;
+    if (dx * dx + dy * dy >= STROKE_MIN_STEP_SQ) {
+      const pt = m.stroke[m.strokeLen];
+      pt.x = x;
+      pt.y = y;
+      m.strokeLen++;
+    }
+  }
+
+  _findGrabbableAt(x, y) {
+    if (this.villagers) {
+      const villager = this.villagers.findVillagerAt(x, y);
+      if (villager) return villager;
+    }
+    return this.world.findResourceAt(x, y);
+  }
+
+  _getGrabbedTarget() {
+    const hand = gameState.godHand;
+    if (!hand.grabbedId) return null;
+
+    if (hand.grabbedType === 'villager') {
+      const list = gameState.village.villagers;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].id === hand.grabbedId) return list[i];
+      }
+      return null;
+    }
+
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      if (resources[i].id === hand.grabbedId) return resources[i];
+    }
+    return null;
   }
 
   _handleDown(e) {
@@ -50,29 +134,68 @@ export class GodHandSystem {
     hand.visible = true;
     this._prevHandX = e.x;
     this._dragVelX = 0;
+    this._lastMoveX = e.x;
+    this._lastMoveY = e.y;
+    this._lastMoveT = e.time;
+    this._resetCreatureGesture();
 
-    const target = this.world.findResourceAt(e.x, e.y);
-    if (!target) {
-      hand.hoveredId = null;
+    // 1. Right-click drag on PC always starts DrawMiracle anywhere on canvas
+    if (e.button === 2 && this.miracle) {
+      this._beginDrawMiracle(e.x, e.y);
       return;
     }
 
-    hand.state = HAND_STATE.GRAB;
-    hand.grabbedId = target.id;
-    hand.hoveredId = null;
-    hand.grabOffsetX = target.x - e.x;
-    hand.grabOffsetY = target.y - e.y;
+    // 2. If a miracle is already charged in the God Hand palm, click/tap casts it!
+    if (hand.chargedMiracle && this.miracle) {
+      const type = hand.chargedMiracle;
+      hand.chargedMiracle = null;
+      this.miracle.castMiracle(type, e.x, e.y);
+      hand.state = HAND_STATE.THROW;
+      hand.throwAnimTimer = THROW_ANIM_DURATION;
+      return;
+    }
 
-    target.grabbed = true;
-    target.inWater = false;
-    target.vx = 0;
-    target.vy = 0;
-    target.vz = 0;
-    target.angularVel = 0;
-    target.scaleX = 0.88;
-    target.scaleY = 1.14;
+    // 3. Pressing on the White Wolf -> Pet / Slap interaction
+    if (this.creature && this.creature.isPointOnCreature(e.x, e.y)) {
+      hand.hoveredId = gameState.creature ? gameState.creature.id : null;
+      hand.hoveredType = 'creature';
+      return;
+    }
 
-    eventBus.emit('godhand:grab', { resource: target, x: e.x, y: e.y });
+    // 4. Pressing on a villager or resource -> Grab
+    const target = this._findGrabbableAt(e.x, e.y);
+    if (target) {
+      const targetType = target.entityType === 'villager' ? 'villager' : 'resource';
+      hand.state = HAND_STATE.GRAB;
+      hand.grabbedId = target.id;
+      hand.grabbedType = targetType;
+      hand.hoveredId = null;
+      hand.hoveredType = null;
+      hand.grabOffsetX = target.x - e.x;
+      hand.grabOffsetY = target.y - e.y;
+
+      target.grabbed = true;
+      target.inWater = false;
+      target.vx = 0;
+      target.vy = 0;
+      target.vz = 0;
+      if (target.angularVel !== undefined) target.angularVel = 0;
+      target.scaleX = 0.88;
+      target.scaleY = 1.14;
+
+      this._grabPayload.target = target;
+      this._grabPayload.resource = targetType === 'resource' ? target : null;
+      this._grabPayload.targetType = targetType;
+      this._grabPayload.x = e.x;
+      this._grabPayload.y = e.y;
+      eventBus.emit('godhand:grab', this._grabPayload);
+      return;
+    }
+
+    // 5. Pressing on empty ground (Mobile touch or PC left-click) -> DrawMiracle directly!
+    if (this.miracle) {
+      this._beginDrawMiracle(e.x, e.y);
+    }
   }
 
   _handleMove(e) {
@@ -82,9 +205,88 @@ export class GodHandSystem {
     hand.pointerType = e.pointerType;
     hand.visible = true;
 
-    if (hand.state === HAND_STATE.IDLE) {
-      const hovered = this.world.findResourceAt(e.x, e.y);
-      hand.hoveredId = hovered ? hovered.id : null;
+    const dtMove = Math.max(0.008, (e.time - (this._lastMoveT || e.time)) / 1000);
+    const dx = e.x - (this._lastMoveT ? this._lastMoveX : e.x);
+    const dy = e.y - (this._lastMoveT ? this._lastMoveY : e.y);
+    const stepDist = Math.hypot(dx, dy);
+    const instSpeed = stepDist / dtMove;
+
+    this._lastMoveX = e.x;
+    this._lastMoveY = e.y;
+    this._lastMoveT = e.time;
+
+    // Active DrawMiracle trail recording
+    if (hand.state === HAND_STATE.DRAW_MIRACLE) {
+      if (e.isDown) {
+        this._appendStrokePoint(e.x, e.y);
+      }
+      return;
+    }
+
+    // Creature Pet / Slap detection
+    if (hand.state !== HAND_STATE.GRAB && !hand.chargedMiracle && this.creature) {
+      const onWolf = this.creature.isPointOnCreature(e.x, e.y);
+
+      if (onWolf) {
+        hand.hoveredId = gameState.creature ? gameState.creature.id : null;
+        hand.hoveredType = 'creature';
+
+        if (e.isDown && instSpeed >= 500 && stepDist > 4) {
+          this._slapDist += stepDist;
+          this._rubDist = 0;
+          this._rubReversals = 0;
+          if (this._slapDist >= 28 && this._creatureCooldown <= 0) {
+            this._slapDir = dx >= 0 ? 1 : -1;
+            hand.state = HAND_STATE.SLAP;
+            hand.slapAnimTimer = SLAP_ANIM_DURATION;
+            this._creatureCooldown = 0.75;
+            this._resetCreatureGesture();
+
+            this._slapPayload.x = e.x;
+            this._slapPayload.y = e.y;
+            this._slapPayload.vx = dx / dtMove;
+            this._slapPayload.vy = dy / dtMove;
+            eventBus.emit('CREATURE_SLAPPED', this._slapPayload);
+            return;
+          }
+        } else if (instSpeed > 15 && instSpeed < 440 && stepDist > 1.5) {
+          this._slapDist = 0;
+          const dir = dx > 2 ? 1 : dx < -2 ? -1 : 0;
+          if (dir !== 0) {
+            if (this._rubDir !== 0 && dir !== this._rubDir) {
+              this._rubReversals++;
+            }
+            this._rubDir = dir;
+          }
+          this._rubDist += stepDist;
+
+          if (this._rubReversals >= 1 && this._rubDist >= 46 && this._creatureCooldown <= 0) {
+            hand.state = HAND_STATE.PET;
+            hand.petAnimTimer = PET_ANIM_DURATION;
+            this._creatureCooldown = 0.85;
+            this._resetCreatureGesture();
+
+            this._petPayload.x = e.x;
+            this._petPayload.y = e.y;
+            eventBus.emit('CREATURE_PETTED', this._petPayload);
+            return;
+          }
+        }
+        return;
+      } else {
+        this._resetCreatureGesture();
+      }
+    }
+
+    if (hand.state === HAND_STATE.IDLE && !hand.chargedMiracle) {
+      const hovered = this._findGrabbableAt(e.x, e.y);
+      if (hovered) {
+        hand.hoveredId = hovered.id;
+        hand.hoveredType = hovered.entityType === 'villager' ? 'villager' : 'resource';
+      } else {
+        hand.hoveredId = null;
+        hand.hoveredType = null;
+      }
     }
   }
 
@@ -93,26 +295,43 @@ export class GodHandSystem {
     hand.x = e.x;
     hand.y = e.y;
     hand.pointerType = e.pointerType;
+    this._resetCreatureGesture();
 
-    if (hand.state !== HAND_STATE.GRAB) {
-      if (e.pointerType === 'touch') {
+    // Finish DrawMiracle gesture and run $1 Recognizer
+    if (hand.state === HAND_STATE.DRAW_MIRACLE) {
+      this._appendStrokePoint(e.x, e.y);
+      if (this.miracle) {
+        this.miracle.tryChargeFromStroke();
+      } else {
+        gameState.miracle.strokeLen = 0;
+      }
+      hand.state = HAND_STATE.IDLE;
+      if (e.pointerType === 'touch' && !hand.chargedMiracle) {
         hand.visible = false;
       }
       return;
     }
 
-    const resource = this._getGrabbedResource();
-    hand.grabbedId = null;
+    if (hand.state !== HAND_STATE.GRAB) {
+      if (e.pointerType === 'touch' && hand.state === HAND_STATE.IDLE && !hand.chargedMiracle) {
+        hand.visible = false;
+      }
+      return;
+    }
 
-    if (!resource) {
+    const targetType = hand.grabbedType;
+    const target = this._getGrabbedTarget();
+    hand.grabbedId = null;
+    hand.grabbedType = null;
+
+    if (!target) {
       hand.state = HAND_STATE.IDLE;
       return;
     }
 
-    resource.grabbed = false;
+    target.grabbed = false;
 
-    // Scale throw velocity inversely with sqrt(mass) so stone feels slightly heavier
-    const massFactor = 1 / Math.sqrt(resource.mass);
+    const massFactor = 1 / Math.sqrt(target.mass || 1);
     const rawSpeed = e.speed || 0;
     const clampedSpeed = Math.min(rawSpeed, MAX_THROW_SPEED);
     const dirX = rawSpeed > 0.001 ? e.vx / rawSpeed : 0;
@@ -120,52 +339,60 @@ export class GodHandSystem {
 
     if (clampedSpeed >= THROW_SPEED_THRESHOLD) {
       const launchSpeed = clampedSpeed * massFactor;
-      resource.vx = dirX * launchSpeed;
-      resource.vy = dirY * launchSpeed;
-      resource.vz = Math.min(540, 165 + launchSpeed * 0.34);
-      resource.angularVel = Math.max(-6, Math.min(6, (resource.vx / 260)));
+      target.vx = dirX * launchSpeed;
+      target.vy = dirY * launchSpeed;
+      target.vz = Math.min(520, 155 + launchSpeed * 0.32);
+      if (target.angularVel !== undefined) {
+        target.angularVel = Math.max(-6, Math.min(6, target.vx / 260));
+      }
 
       hand.state = HAND_STATE.THROW;
       hand.throwAnimTimer = THROW_ANIM_DURATION;
       hand.releaseSpeed = launchSpeed;
 
-      eventBus.emit('godhand:throw', {
-        resource,
-        vx: resource.vx,
-        vy: resource.vy,
-        vz: resource.vz,
-        speed: launchSpeed,
-      });
+      this._throwPayload.target = target;
+      this._throwPayload.resource = targetType === 'resource' ? target : null;
+      this._throwPayload.targetType = targetType;
+      this._throwPayload.vx = target.vx;
+      this._throwPayload.vy = target.vy;
+      this._throwPayload.vz = target.vz;
+      this._throwPayload.speed = launchSpeed;
+      eventBus.emit('godhand:throw', this._throwPayload);
     } else {
-      // Gentle drop
-      resource.vx = e.vx * 0.3 * massFactor;
-      resource.vy = e.vy * 0.3 * massFactor;
-      resource.vz = 40;
-      resource.angularVel = 0;
+      target.vx = e.vx * 0.28 * massFactor;
+      target.vy = e.vy * 0.28 * massFactor;
+      target.vz = 36;
+      if (target.angularVel !== undefined) target.angularVel = 0;
 
       hand.state = HAND_STATE.IDLE;
       if (e.pointerType === 'touch') {
         hand.visible = false;
       }
 
-      eventBus.emit('godhand:drop', { resource });
+      this._dropPayload.target = target;
+      this._dropPayload.resource = targetType === 'resource' ? target : null;
+      this._dropPayload.targetType = targetType;
+      eventBus.emit('godhand:drop', this._dropPayload);
     }
   }
 
   _handleCancel() {
     const hand = gameState.godHand;
+    this._resetCreatureGesture();
+    gameState.miracle.strokeLen = 0;
     if (hand.state === HAND_STATE.GRAB) {
-      const resource = this._getGrabbedResource();
-      if (resource) {
-        resource.grabbed = false;
-        resource.vx = 0;
-        resource.vy = 0;
-        resource.vz = 0;
+      const target = this._getGrabbedTarget();
+      if (target) {
+        target.grabbed = false;
+        target.vx = 0;
+        target.vy = 0;
+        target.vz = 0;
       }
       hand.grabbedId = null;
+      hand.grabbedType = null;
     }
     hand.state = HAND_STATE.IDLE;
-    if (hand.pointerType === 'touch') {
+    if (hand.pointerType === 'touch' && !hand.chargedMiracle) {
       hand.visible = false;
     }
   }
@@ -177,97 +404,128 @@ export class GodHandSystem {
     this._dragVelX = (hand.x - this._prevHandX) / Math.max(dt, 0.001);
     this._prevHandX = hand.x;
 
+    if (this._creatureCooldown > 0) {
+      this._creatureCooldown = Math.max(0, this._creatureCooldown - dt);
+    }
+
     if (hand.state === HAND_STATE.GRAB) {
-      const resource = this._getGrabbedResource();
-      if (!resource) {
+      const target = this._getGrabbedTarget();
+      if (!target) {
         hand.state = HAND_STATE.IDLE;
         hand.grabbedId = null;
+        hand.grabbedType = null;
         return;
       }
 
-      // Gently decay grab offset so object centers smoothly under the hand
       hand.grabOffsetX *= Math.exp(-10 * dt);
       hand.grabOffsetY *= Math.exp(-10 * dt);
 
       const targetX = hand.x + hand.grabOffsetX;
       const targetY = hand.y + hand.grabOffsetY;
 
-      resource.x += (targetX - resource.x) * followRate;
-      resource.y += (targetY - resource.y) * followRate;
-      resource.z += (GRAB_ALTITUDE - resource.z) * Math.min(1, dt * 16);
+      target.x += (targetX - target.x) * followRate;
+      target.y += (targetY - target.y) * followRate;
+      target.z += (GRAB_ALTITUDE - target.z) * Math.min(1, dt * 16);
 
-      // Subtle tilt based on horizontal drag velocity for tactile weight
       const targetAngle = Math.max(-0.24, Math.min(0.24, this._dragVelX * 0.00038));
-      resource.angle += (targetAngle - resource.angle) * Math.min(1, dt * 14);
+      target.angle += (targetAngle - target.angle) * Math.min(1, dt * 14);
     } else if (hand.state === HAND_STATE.THROW) {
       hand.throwAnimTimer -= dt;
       if (hand.throwAnimTimer <= 0) {
         hand.throwAnimTimer = 0;
         hand.state = HAND_STATE.IDLE;
-        if (hand.pointerType === 'touch') {
-          hand.visible = false;
-        }
+        if (hand.pointerType === 'touch' && !hand.chargedMiracle) hand.visible = false;
+      }
+    } else if (hand.state === HAND_STATE.PET) {
+      hand.petAnimTimer -= dt;
+      if (hand.petAnimTimer <= 0) {
+        hand.petAnimTimer = 0;
+        hand.state = HAND_STATE.IDLE;
+        if (hand.pointerType === 'touch' && !hand.chargedMiracle) hand.visible = false;
+      }
+    } else if (hand.state === HAND_STATE.SLAP) {
+      hand.slapAnimTimer -= dt;
+      if (hand.slapAnimTimer <= 0) {
+        hand.slapAnimTimer = 0;
+        hand.state = HAND_STATE.IDLE;
+        if (hand.pointerType === 'touch' && !hand.chargedMiracle) hand.visible = false;
       }
     }
   }
 
-  /**
-   * Renders a crisp pixel-art God Hand cursor on the Canvas.
-   */
   render(ctx) {
     const hand = gameState.godHand;
-    if (!hand.visible) return;
+    if (!hand.visible && !hand.chargedMiracle) return;
 
     const hx = Math.round(hand.x);
     const hy = Math.round(hand.y);
     const isGrabbing = hand.state === HAND_STATE.GRAB;
     const isThrowing = hand.state === HAND_STATE.THROW;
+    const isPetting = hand.state === HAND_STATE.PET;
+    const isSlapping = hand.state === HAND_STATE.SLAP;
+    const isDrawing = hand.state === HAND_STATE.DRAW_MIRACLE;
     const isHovering = hand.hoveredId !== null && hand.state === HAND_STATE.IDLE;
 
-    // Visual Y lift when holding a lifted resource
     const drawY = isGrabbing ? hy - GRAB_ALTITUDE - 10 : hy - 6;
+    const alignment = gameState.belief.alignment;
+    const chargedCfg = hand.chargedMiracle ? MIRACLE_CONFIG[hand.chargedMiracle] : null;
 
     ctx.save();
     ctx.translate(hx, drawY);
 
-    // Soft divine glow behind the God Hand
-    const glowRadius = isGrabbing ? 24 : isHovering ? 22 : 17;
-    const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, glowRadius);
-    if (isThrowing) {
-      grad.addColorStop(0, 'rgba(255, 245, 196, 0.72)');
-      grad.addColorStop(1, 'rgba(255, 230, 140, 0)');
-    } else if (isHovering || isGrabbing) {
-      grad.addColorStop(0, 'rgba(255, 244, 179, 0.58)');
-      grad.addColorStop(1, 'rgba(255, 224, 128, 0)');
-    } else {
-      grad.addColorStop(0, 'rgba(230, 248, 255, 0.36)');
-      grad.addColorStop(1, 'rgba(200, 236, 255, 0)');
+    if (isSlapping) {
+      ctx.rotate(this._slapDir * 0.42);
+    } else if (isPetting) {
+      ctx.rotate(Math.sin(gameState.time * 18) * 0.14);
     }
-    ctx.fillStyle = grad;
+
+    // Aura glow behind hand (zero gradient allocation)
+    let glowColor = 'rgba(230, 248, 255, 0.16)';
+    let glowRadius = 17;
+
+    if (chargedCfg) {
+      glowColor = chargedCfg.glow;
+      glowRadius = 24 + Math.sin(gameState.time * 8) * 3;
+    } else if (isDrawing) {
+      glowColor = 'rgba(128, 245, 255, 0.34)';
+      glowRadius = 22;
+    } else if (isSlapping) {
+      glowColor = 'rgba(255, 70, 90, 0.38)';
+      glowRadius = 24;
+    } else if (isPetting) {
+      glowColor = 'rgba(255, 190, 210, 0.36)';
+      glowRadius = 24;
+    } else if (alignment >= 15) {
+      glowColor = isHovering || isGrabbing ? 'rgba(255, 248, 170, 0.34)' : 'rgba(255, 245, 180, 0.24)';
+      glowRadius = isHovering || isGrabbing ? 22 : 19;
+    } else if (alignment <= -15) {
+      glowColor = isHovering || isGrabbing ? 'rgba(225, 45, 75, 0.34)' : 'rgba(200, 35, 65, 0.24)';
+      glowRadius = isHovering || isGrabbing ? 22 : 19;
+    } else if (isThrowing || isHovering || isGrabbing) {
+      glowColor = 'rgba(255, 244, 179, 0.24)';
+      glowRadius = 20;
+    }
+
+    ctx.fillStyle = glowColor;
     ctx.beginPath();
     ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
     ctx.fill();
 
-    // Draw 3x3 pixel-scaled divine hand silhouette
     const p = 3;
-    const outline = '#2c231c';
-    const skin = '#fff6e0';
-    const shade = '#e4cfa6';
-    const cuff = '#e6b84c';
+    const outline = alignment <= -25 ? '#2b1218' : '#2c231c';
+    const skin = alignment >= 25 ? '#fffdf2' : alignment <= -25 ? '#dfd0d6' : '#fff6e0';
+    const shade = alignment >= 25 ? '#f0dfa8' : alignment <= -25 ? '#b395a0' : '#e4cfa6';
+    const cuff = alignment >= 20 ? '#ffd54f' : alignment <= -20 ? '#d32f2f' : '#e6b84c';
 
     if (isGrabbing) {
-      // Closed gripping hand
       this._px(ctx, -4, -3, 8, 7, p, outline);
       this._px(ctx, -3, -2, 6, 5, p, skin);
       this._px(ctx, -3, 1, 6, 2, p, shade);
-      // Knuckle lines
       this._px(ctx, -1, -2, 1, 2, p, shade);
       this._px(ctx, 1, -2, 1, 2, p, shade);
-      // Golden divine wrist cuff
       this._px(ctx, -3, 4, 6, 2, p, outline);
       this._px(ctx, -2, 4, 4, 1, p, cuff);
-    } else if (isThrowing) {
-      // Splayed release pose
+    } else if (isThrowing || isSlapping) {
       this._px(ctx, -5, -5, 2, 4, p, outline);
       this._px(ctx, -2, -6, 2, 5, p, outline);
       this._px(ctx, 1, -6, 2, 5, p, outline);
@@ -282,22 +540,26 @@ export class GodHandSystem {
       this._px(ctx, -3, 2, 6, 1, p, shade);
       this._px(ctx, -2, 4, 4, 1, p, cuff);
     } else {
-      // Open idle/pointing God Hand
       this._px(ctx, -4, -5, 8, 9, p, outline);
-      // Fingers
       this._px(ctx, -3, -4, 1, 4, p, skin);
       this._px(ctx, -1, -5, 1, 5, p, skin);
       this._px(ctx, 1, -5, 1, 5, p, skin);
       this._px(ctx, 3, -3, 1, 3, p, skin);
-      // Palm
       this._px(ctx, -3, -1, 6, 4, p, skin);
       this._px(ctx, -3, 2, 6, 1, p, shade);
-      // Thumb
       this._px(ctx, -5, -1, 2, 3, p, outline);
       this._px(ctx, -4, 0, 1, 2, p, skin);
-      // Golden divine wrist cuff
       this._px(ctx, -3, 4, 6, 2, p, outline);
       this._px(ctx, -2, 4, 4, 1, p, cuff);
+    }
+
+    // Glowing charged Miracle orb hovering in the palm
+    if (chargedCfg) {
+      const bob = Math.sin(gameState.time * 7) * 2;
+      ctx.fillStyle = chargedCfg.color;
+      ctx.fillRect(-5, -24 + bob, 10, 10);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-2, -22 + bob, 4, 4);
     }
 
     ctx.restore();
