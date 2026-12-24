@@ -76,7 +76,9 @@ export class BeliefSystem {
   }
 
   _onPray(payload) {
-    const amount = payload && payload.amount ? payload.amount : 2;
+    const baseAmount = payload && payload.amount ? payload.amount : 2;
+    const prayMult = gameState.season ? gameState.season.prayMult : 1.0;
+    const amount = Math.max(1, Math.round(baseAmount * prayMult));
     this.addBelief(amount);
   }
 

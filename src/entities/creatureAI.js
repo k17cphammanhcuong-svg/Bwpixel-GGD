@@ -345,7 +345,10 @@ export class CreatureAISystem {
         if (!hasVillagers) mult = 0.15;
         else if (alignment >= 20) mult = 1.3;
       } else if (key === CREATURE_ACTION.STEAL_FOOD) {
-        if (village.food <= 5) mult = 0.2;
+        const seasonName = gameState.season ? gameState.season.name : 'spring';
+        if (seasonName === 'winter' && village.food < 20) mult = 1.28;
+        else if (seasonName === 'autumn' && village.food >= 60) mult = 1.35;
+        else if (village.food <= 5) mult = 0.2;
         else if (village.food >= 70) mult = 1.3;
       } else if (key === CREATURE_ACTION.SCARE_VILLAGER) {
         if (!hasVillagers) mult = 0.15;

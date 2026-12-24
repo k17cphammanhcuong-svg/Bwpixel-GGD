@@ -168,6 +168,78 @@ export class HudUI {
     ctx.fillStyle = '#fff8e1';
     ctx.fillText(`${popCount}`, popX + 34, popY + popH * 0.5 + 1);
 
+    // --- 4. Compact Season Badge (icon + progress ring + year) next to Population ---
+    this._renderSeasonBadge(ctx, popX - 8 - 64, popY, 64, popH);
+
     ctx.restore();
+  }
+
+  _renderSeasonBadge(ctx, x, y, w, h) {
+    const s = gameState.season;
+    if (!s) return;
+
+    const progress = s.duration > 0 ? Math.max(0, Math.min(1, s.timer / s.duration)) : 0;
+    let ringColor = '#f48fb1'; // spring
+    if (s.name === 'summer') ringColor = '#ffd54f';
+    else if (s.name === 'autumn') ringColor = '#ff9800';
+    else if (s.name === 'winter') ringColor = '#81d4fa';
+
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(200, 225, 240, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+
+    // Progress ring
+    const cx = x + 17;
+    const cy = y + h * 0.5;
+    const r = 10;
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = ringColor;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, -Math.PI * 0.5, -Math.PI * 0.5 + progress * Math.PI * 2);
+    ctx.stroke();
+
+    // Tiny pixel season icon inside the ring
+    const ix = Math.round(cx);
+    const iy = Math.round(cy);
+    if (s.name === 'spring') {
+      // Pink blossom petal
+      ctx.fillStyle = '#ffd1dc';
+      ctx.fillRect(ix - 3, iy - 1, 6, 2);
+      ctx.fillRect(ix - 1, iy - 3, 2, 6);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(ix - 1, iy - 1, 2, 2);
+    } else if (s.name === 'summer') {
+      // Golden sun
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(ix - 3, iy - 3, 6, 6);
+      ctx.fillStyle = '#fff59d';
+      ctx.fillRect(ix - 2, iy - 2, 4, 4);
+    } else if (s.name === 'autumn') {
+      // Amber leaf
+      ctx.fillStyle = '#ff9800';
+      ctx.fillRect(ix - 3, iy - 2, 6, 4);
+      ctx.fillRect(ix - 1, iy - 4, 2, 8);
+    } else {
+      // Crisp snowflake
+      ctx.fillStyle = '#e1f5fe';
+      ctx.fillRect(ix - 1, iy - 4, 2, 8);
+      ctx.fillRect(ix - 4, iy - 1, 8, 2);
+    }
+
+    // Year label
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff8e1';
+    ctx.fillText(`Y${s.year}`, x + 33, cy + 1);
   }
 }

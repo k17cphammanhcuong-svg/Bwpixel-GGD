@@ -120,6 +120,51 @@ export class VillagerAISystem {
         }
       }
     });
+
+    // React to season transitions
+    eventBus.on('SEASON_CHANGED', () => {
+      const villagers = gameState.village.villagers;
+      for (let i = 0; i < villagers.length; i++) {
+        villagers[i].thinkTimer = 0.2 + (i % 3) * 0.15;
+      }
+    });
+
+    // Winter Campfire created -> nearby villagers gather to warm up and gain faith
+    eventBus.on('CAMPFIRE_CREATED', (payload) => {
+      if (!payload) return;
+      const villagers = gameState.village.villagers;
+      for (let i = 0; i < villagers.length; i++) {
+        const v = villagers[i];
+        if (v.grabbed || v.state === VILLAGER_STATE.FLEE) continue;
+        const angle = (i / Math.max(1, villagers.length)) * Math.PI * 2;
+        v.targetId = 'campfire';
+        v.targetX = payload.x + Math.cos(angle) * 34;
+        v.targetY = payload.y + Math.sin(angle) * 20;
+        v.state = VILLAGER_STATE.SLEEP; // Rest & warm up cleanly
+        v.thinkTimer = 5.5;
+        v.faith = Math.min(100, v.faith + 14);
+        v.energy = Math.min(100, v.energy + 18);
+        this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
+      }
+    });
+  }
+
+  _isNearWarmth(x, y) {
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.active && z.type === 'campfire' && Math.hypot(x - z.x, y - z.y) <= z.radius) {
+        return true;
+      }
+    }
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.built && b.type === 'house' && Math.hypot(x - b.x, y - b.y) <= 95) {
+        return true;
+      }
+    }
+    return false;
   }
 
   _spawnInitialVillagers() {
@@ -262,12 +307,17 @@ export class VillagerAISystem {
       if (v.state === VILLAGER_STATE.SLEEP) {
         v.energy = Math.min(100, v.energy + dt * 14);
       } else {
-        const drain =
+        const baseDrain =
           v.state === VILLAGER_STATE.GATHER_WOOD ||
           v.state === VILLAGER_STATE.GATHER_STONE ||
           v.state === VILLAGER_STATE.BUILD
             ? 2.2
             : 1.05;
+        const isDrought =
+          gameState.season &&
+          gameState.season.name === 'summer' &&
+          gameState.season.moisture < 0.4;
+        const drain = isDrought ? baseDrain * 1.2 : baseDrain;
         v.energy = Math.max(0, v.energy - dt * drain);
       }
 
@@ -477,6 +527,18 @@ export class VillagerAISystem {
       prayScore = 40 + v.faith * 0.32;
     }
 
+    // Seasonal Utility tuning (no mass death when granary is empty)
+    const seasonName = gameState.season ? gameState.season.name : 'spring';
+    if (seasonName === 'autumn') {
+      woodScore += 14;
+      prayScore += 14;
+    }
+    if (gameState.village.food <= 0 && v.hunger >= 60) {
+      // Out of food -> pray urgently instead of starving/dying
+      prayScore += 35;
+      eatScore = 0;
+    }
+
     // Pick winner
     let bestState = VILLAGER_STATE.PRAY;
     let bestScore = prayScore;
@@ -587,11 +649,16 @@ export class VillagerAISystem {
     const dist = Math.hypot(dx, dy);
 
     if (dist > ARRIVE_DIST) {
-      // Walk toward target
+      // Walk toward target (15% slower in Winter when far from house/campfire)
+      const isCold =
+        gameState.season &&
+        gameState.season.name === 'winter' &&
+        !this._isNearWarmth(v.x, v.y);
+      const speed = isCold ? WALK_SPEED * 0.85 : WALK_SPEED;
       const nx = dx / dist;
       const ny = dy / dist;
-      const nextX = v.x + nx * WALK_SPEED * dt;
-      const nextY = v.y + ny * WALK_SPEED * dt;
+      const nextX = v.x + nx * speed * dt;
+      const nextY = v.y + ny * speed * dt;
 
       if (this.world.isPointOnIsland(nextX, nextY)) {
         v.x = nextX;
@@ -602,14 +669,14 @@ export class VillagerAISystem {
         const ix = cx - v.x;
         const iy = cy - v.y;
         const ilen = Math.hypot(ix, iy) || 1;
-        v.x += (ix / ilen) * WALK_SPEED * dt;
-        v.y += (iy / ilen) * WALK_SPEED * dt;
+        v.x += (ix / ilen) * speed * dt;
+        v.y += (iy / ilen) * speed * dt;
       }
 
       if (Math.abs(nx) > 0.1) {
         v.facing = nx >= 0 ? 1 : -1;
       }
-      v.walkPhase += dt * 9.5;
+      v.walkPhase += dt * (isCold ? 7.8 : 9.5);
       return;
     }
 
@@ -619,16 +686,23 @@ export class VillagerAISystem {
     if (v.state === VILLAGER_STATE.EAT) {
       if (v.actionTimer >= 1.6) {
         v.actionTimer = 0;
-        const eaten = gameState.village.food >= 8 ? 48 : 26;
-        if (gameState.village.food >= 8) {
-          gameState.village.food -= 8;
+        const consumeMult = gameState.season ? gameState.season.foodConsumeMult : 1.0;
+        const cost = Math.max(1, Math.round(8 * consumeMult));
+        if (gameState.village.food >= cost) {
+          gameState.village.food = Math.max(0, gameState.village.food - cost);
+          v.hunger = Math.max(0, v.hunger - 48);
+          v.faith = Math.min(100, v.faith + 5);
+          this.world.spawnSpark(v.x, v.y - 32, '#ffd54f');
+          this._needPayload.villager = v;
+          this._needPayload.amount = 4;
+          eventBus.emit('villager:needMet', this._needPayload);
+        } else {
+          // Empty granary: never kill villagers — they get tired and pray urgently
+          gameState.village.food = 0;
+          v.energy = Math.max(15, v.energy - 12);
+          v.state = VILLAGER_STATE.PRAY;
+          return;
         }
-        v.hunger = Math.max(0, v.hunger - eaten);
-        v.faith = Math.min(100, v.faith + 5);
-        this.world.spawnSpark(v.x, v.y - 32, '#ffd54f');
-        this._needPayload.villager = v;
-        this._needPayload.amount = 4;
-        eventBus.emit('villager:needMet', this._needPayload);
         v.state = VILLAGER_STATE.IDLE;
       }
       return;
@@ -646,15 +720,16 @@ export class VillagerAISystem {
     }
 
     if (v.state === VILLAGER_STATE.GATHER_WOOD || v.state === VILLAGER_STATE.GATHER_STONE) {
-      // Chopping / mining motion
+      // Chopping / mining motion scaled by seasonal harvestMult
       v.walkPhase += dt * 11;
       if (v.actionTimer >= 2.6) {
         v.actionTimer = 0;
+        const harvestMult = gameState.season ? gameState.season.harvestMult : 1.0;
         if (v.state === VILLAGER_STATE.GATHER_WOOD) {
-          gameState.village.wood += 6;
+          gameState.village.wood += Math.max(1, Math.round(6 * harvestMult));
           this.world.spawnDust(v.targetX, v.targetY - 6, 4, '#c8a96e');
         } else {
-          gameState.village.stone += 5;
+          gameState.village.stone += Math.max(1, Math.round(5 * harvestMult));
           this.world.spawnDust(v.targetX, v.targetY - 6, 4, '#90a4ae');
         }
         v.scaleX = 1.12;
@@ -722,10 +797,15 @@ export class VillagerAISystem {
   }
 
   _updateNeedIcon(v) {
+    const s = gameState.season;
     if (v.state === VILLAGER_STATE.FLEE) {
       v.needIcon = 'scared';
     } else if (v.hunger >= 60) {
       v.needIcon = 'food';
+    } else if (s && s.name === 'summer' && s.moisture < 0.4 && v.energy < 65) {
+      v.needIcon = 'water';
+    } else if (s && s.name === 'winter' && !this._isNearWarmth(v.x, v.y)) {
+      v.needIcon = 'cold';
     } else if (v.energy <= 28 || v.state === VILLAGER_STATE.SLEEP) {
       v.needIcon = 'sleep';
     } else if (
@@ -900,6 +980,23 @@ export class VillagerAISystem {
       ctx.fillStyle = '#ff5252';
       ctx.fillRect(ix - 1, iy - 5, 2, 6);
       ctx.fillRect(ix - 1, iy + 2, 2, 2);
+    } else if (icon === 'water') {
+      // Pixel water droplet for Summer drought
+      ctx.fillStyle = '#4dd0e1';
+      ctx.fillRect(ix - 1, iy - 5, 2, 2);
+      ctx.fillRect(ix - 3, iy - 3, 6, 4);
+      ctx.fillRect(ix - 2, iy + 1, 4, 2);
+      ctx.fillStyle = '#e0ffff';
+      ctx.fillRect(ix - 1, iy - 2, 2, 2);
+    } else if (icon === 'cold') {
+      // Pixel snowflake for Winter cold
+      ctx.fillStyle = '#e1f5fe';
+      ctx.fillRect(ix - 1, iy - 5, 2, 10);
+      ctx.fillRect(ix - 5, iy - 1, 10, 2);
+      ctx.fillRect(ix - 3, iy - 3, 2, 2);
+      ctx.fillRect(ix + 1, iy + 1, 2, 2);
+      ctx.fillRect(ix + 1, iy - 3, 2, 2);
+      ctx.fillRect(ix - 3, iy + 1, 2, 2);
     }
     ctx.restore();
   }

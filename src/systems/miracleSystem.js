@@ -376,6 +376,20 @@ export class MiracleSystem {
     return zones[0];
   }
 
+  _isOpenGround(x, y) {
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (Math.hypot(x - b.x, y - b.y) <= (b.radius || 36) + 22) return false;
+    }
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind === 'wood' && Math.hypot(x - r.x, y - r.y) <= 44) return false;
+    }
+    return this.world.isPointOnIsland(x, y);
+  }
+
   _castRain(x, y, cfg) {
     // Extinguish any active fire zones within range!
     const zones = gameState.miracle.zones;
@@ -389,6 +403,13 @@ export class MiracleSystem {
       }
     }
 
+    // Restore soil moisture (clamped [0, 1]) and extinguish burning dry trees
+    const s = gameState.season;
+    s.moisture = Math.max(0, Math.min(1, s.moisture + 0.38));
+    const savedTrees = this.world.extinguishTreesInRadius
+      ? this.world.extinguishTreesInRadius(x, y, cfg.radius)
+      : 0;
+
     const zone = this._acquireZone();
     zone.active = true;
     zone.type = MIRACLE_TYPE.RAIN;
@@ -401,12 +422,44 @@ export class MiracleSystem {
     zone.effectTimer = 0;
 
     this.world.spawnSpark(x, y - 24, '#80f5ff');
-    this._alignPayload.delta = 6;
-    this._alignPayload.reason = 'miracle_rain';
+
+    const isSummerBonus = s.name === 'summer' || savedTrees > 0;
+    this._alignPayload.delta = isSummerBonus ? 10 : 6;
+    this._alignPayload.reason = isSummerBonus ? 'miracle_rain_summer' : 'miracle_rain';
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
   }
 
   _castFire(x, y, cfg) {
+    // In Winter, casting Fire onto open ground creates a cozy Campfire (28s) instead of destruction
+    if (gameState.season.name === 'winter' && this._isOpenGround(x, y)) {
+      const zone = this._acquireZone();
+      zone.active = true;
+      zone.type = 'campfire';
+      zone.x = x;
+      zone.y = y;
+      zone.radius = 120;
+      zone.life = 28;
+      zone.maxLife = 28;
+      zone.tickTimer = 1.0;
+      zone.effectTimer = 0;
+
+      for (let i = 0; i < 6; i++) {
+        this.world.spawnFlame(x + (Math.random() - 0.5) * 18, y - 6);
+      }
+      this.world.spawnSpark(x, y - 22, '#ffe082');
+
+      this._alignPayload.delta = 8;
+      this._alignPayload.reason = 'winter_campfire';
+      eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+
+      this._castPayload.type = 'campfire';
+      this._castPayload.x = x;
+      this._castPayload.y = y;
+      this._castPayload.radius = 120;
+      eventBus.emit('CAMPFIRE_CREATED', this._castPayload);
+      return;
+    }
+
     const zone = this._acquireZone();
     zone.active = true;
     zone.type = MIRACLE_TYPE.FIRE;
@@ -488,6 +541,11 @@ export class MiracleSystem {
           const fx = z.x + (Math.random() - 0.5) * z.radius * 1.1;
           const fy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
           this.world.spawnFlame(fx, fy);
+        } else if (z.type === 'campfire') {
+          z.effectTimer = 0.11;
+          const fx = z.x + (Math.random() - 0.5) * 14;
+          const fy = z.y - 4;
+          this.world.spawnFlame(fx, fy);
         }
       }
 
@@ -500,6 +558,8 @@ export class MiracleSystem {
         } else if (z.type === MIRACLE_TYPE.FIRE) {
           z.tickTimer = 1.6;
           this._tickFireScorch(z);
+        } else if (z.type === 'campfire') {
+          z.tickTimer = 2.0;
         }
       }
     }
@@ -517,8 +577,12 @@ export class MiracleSystem {
       }
     }
 
+    // Respect seasonal growth multiplier (Winter = 0.0 stops new sprouting)
+    const growthMult = gameState.season.growthMult;
+    if (growthMult <= 0) return;
+
     // Sprout a new oak tree if space permits on the island
-    if (resources.length < 16 && this.world.isPointOnIsland(z.x, z.y)) {
+    if (resources.length < 16 && this.world.isPointOnIsland(z.x, z.y) && Math.random() < Math.min(1, growthMult * 0.75)) {
       const sx = z.x + (Math.random() - 0.5) * 70;
       const sy = z.y + (Math.random() - 0.5) * 44;
       if (this.world.isPointOnIsland(sx, sy)) {
@@ -544,7 +608,7 @@ export class MiracleSystem {
   }
 
   /**
-   * Renders ground overlays for active Rain/Fire zones (called underneath entities).
+   * Renders ground overlays for active Rain/Fire/Campfire zones (called underneath entities).
    */
   renderZones(ctx) {
     const zones = gameState.miracle.zones;
@@ -565,6 +629,27 @@ export class MiracleSystem {
         ctx.fillStyle = `rgba(22, 48, 72, ${(0.28 * fade).toFixed(2)})`;
         ctx.fillRect(Math.round(z.x - 42), Math.round(z.y - 108), 84, 18);
         ctx.fillRect(Math.round(z.x - 30), Math.round(z.y - 118), 60, 12);
+      } else if (z.type === 'campfire') {
+        // Cozy warm hearth glow circle
+        ctx.fillStyle = `rgba(255, 193, 7, ${(0.22 * fade).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(z.x, z.y, z.radius * 0.72, z.radius * 0.44, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 224, 130, ${(0.45 * fade).toFixed(2)})`;
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Crossed pixel firewood logs
+        const cx = Math.round(z.x);
+        const cy = Math.round(z.y);
+        ctx.fillStyle = '#5d4037';
+        ctx.fillRect(cx - 12, cy - 2, 24, 5);
+        ctx.fillStyle = '#795548';
+        ctx.fillRect(cx - 8, cy - 5, 16, 4);
+        ctx.fillStyle = '#ff9800';
+        ctx.fillRect(cx - 5, cy - 10, 10, 8);
+        ctx.fillStyle = '#fff59d';
+        ctx.fillRect(cx - 2, cy - 8, 4, 5);
       } else if (z.type === MIRACLE_TYPE.FIRE) {
         // Scorched glowing ember ring
         ctx.fillStyle = `rgba(255, 87, 34, ${(0.26 * fade).toFixed(2)})`;

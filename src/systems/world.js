@@ -1,18 +1,29 @@
 import { eventBus } from '../core/eventBus.js';
-import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
+import {
+  gameState,
+  WORLD_WIDTH,
+  WORLD_HEIGHT,
+  SEASON_CONFIG,
+  SEASON_ORDER,
+  SEASON_DURATION,
+  SEASON_PARTICLE_POOL_SIZE,
+} from '../core/gameState.js';
 
 /**
- * World System (Milestone 2 — v0.2-villagers).
+ * World System (Milestone 5 — v0.5-world-life).
  * - Renders a cached pixel-art island terrain + animated ocean glints.
+ * - Manages the 4-season cycle (spring/summer/autumn/winter), soil moisture,
+ *   lightweight 45-particle ambient weather pool, and localStorage persistence.
  * - Renders the expanding Influence Ring centered on the Shrine.
  * - Manages buildings (Shrine, Granary, Houses/Construction Site) and resources (oak, pine, stone, food).
  * - Handles 2.5D resource physics, resource delivery into Granary / construction sites,
- *   and unified zero-allocation Y-sorted rendering for buildings, resources, and villagers.
+ *   and unified zero-allocation Y-sorted rendering for buildings, resources, villagers, and creature.
  */
 
 const GRAVITY = 1450;
 const PIXEL_TILE = 4;
 const DELIVERY_RADIUS = 74;
+const SEASON_STORAGE_KEY = 'bw2_pixel_season_v1';
 
 const RESOURCE_DEFS = {
   oak: {
@@ -81,6 +92,71 @@ export class WorldSystem {
     this._buildCompletePayload = { building: null };
     this._landedPayload = { resource: null };
     this._splashPayload = { resource: null };
+    this._seasonPayload = { index: 0, name: 'spring', year: 1, moisture: 0.7 };
+
+    this._seasonSaveTimer = 0;
+    this._summerFireTimer = 14;
+    this._autumnDropTimer = 16;
+  }
+
+  _applySeasonConfig(s) {
+    const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
+    // Always assign directly from SEASON_CONFIG (never multiply *=)
+    s.growthMult = cfg.growthMult;
+    s.harvestMult =
+      s.name === 'summer' && s.moisture < 0.4 ? cfg.harvestDryMult : cfg.harvestMult;
+    s.prayMult = cfg.prayMult;
+    s.foodConsumeMult = cfg.foodConsumeMult;
+  }
+
+  _loadSeason() {
+    const s = gameState.season;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(SEASON_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') {
+            if (typeof parsed.index === 'number' && Number.isFinite(parsed.index)) {
+              const idx = ((Math.floor(parsed.index) % 4) + 4) % 4;
+              s.index = idx;
+              s.name = SEASON_ORDER[idx];
+            }
+            if (typeof parsed.year === 'number' && Number.isFinite(parsed.year) && parsed.year >= 1) {
+              s.year = Math.floor(parsed.year);
+            }
+            if (typeof parsed.timer === 'number' && Number.isFinite(parsed.timer)) {
+              s.timer = Math.max(0, Math.min(SEASON_DURATION - 0.1, parsed.timer));
+            }
+            if (typeof parsed.moisture === 'number' && Number.isFinite(parsed.moisture)) {
+              s.moisture = Math.max(0, Math.min(1, parsed.moisture));
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore storage errors cleanly
+    }
+    this._applySeasonConfig(s);
+  }
+
+  _saveSeason() {
+    const s = gameState.season;
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(
+        SEASON_STORAGE_KEY,
+        JSON.stringify({
+          index: s.index,
+          name: s.name,
+          year: s.year,
+          timer: Math.round(s.timer * 10) / 10,
+          moisture: Math.round(s.moisture * 100) / 100,
+        })
+      );
+    } catch {
+      // Ignore quota / privacy mode errors
+    }
   }
 
   /**
@@ -112,6 +188,7 @@ export class WorldSystem {
     this._initWaveSeeds();
     this._spawnInitialBuildings();
     this._spawnInitialResources();
+    this._loadSeason();
 
     eventBus.on('godhand:grab', (payload) => {
       if (!payload) return;
@@ -737,6 +814,143 @@ export class WorldSystem {
 
     this._resolveResourceCollisions();
     this._updateEffects(dt);
+    this._updateSeason(dt);
+    this._updateWeather(dt);
+
+    // Hard safety clamp
+    if (gameState.village.food < 0) gameState.village.food = 0;
+  }
+
+  _updateSeason(dt) {
+    const s = gameState.season;
+    s.timer += dt;
+
+    if (s.timer >= SEASON_DURATION) {
+      s.timer -= SEASON_DURATION;
+      s.index = (s.index + 1) % SEASON_ORDER.length;
+      if (s.index === 0) {
+        s.year += 1;
+      }
+      s.name = SEASON_ORDER[s.index];
+      this._applySeasonConfig(s);
+      this._saveSeason();
+
+      this._seasonPayload.index = s.index;
+      this._seasonPayload.name = s.name;
+      this._seasonPayload.year = s.year;
+      this._seasonPayload.moisture = s.moisture;
+      eventBus.emit('SEASON_CHANGED', this._seasonPayload);
+    }
+
+    // Drift moisture smoothly toward the active season's target, clamped [0, 1]
+    const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
+    const driftRate = s.name === 'summer' ? 0.018 : 0.012;
+    if (s.moisture > cfg.targetMoisture) {
+      s.moisture = Math.max(cfg.targetMoisture, s.moisture - driftRate * dt);
+    } else if (s.moisture < cfg.targetMoisture) {
+      s.moisture = Math.min(cfg.targetMoisture, s.moisture + driftRate * dt);
+    }
+    s.moisture = Math.max(0, Math.min(1, s.moisture));
+
+    // Keep summer drought/wet harvest multiplier accurate without *= accumulation
+    if (s.name === 'summer') {
+      s.harvestMult = s.moisture < 0.4 ? cfg.harvestDryMult : cfg.harvestMult;
+
+      // Tiny chance in drought for 1 dry tree to catch fire
+      this._summerFireTimer -= dt;
+      if (this._summerFireTimer <= 0) {
+        this._summerFireTimer = 18;
+        if (s.moisture < 0.35 && Math.random() < 0.28) {
+          const resources = gameState.world.resources;
+          for (let i = 0; i < resources.length; i++) {
+            const r = resources[i];
+            if (r.kind === 'wood' && !r.burning && !r.grabbed) {
+              r.burning = true;
+              this.spawnFlame(r.x, r.y - 28);
+              break;
+            }
+          }
+        }
+      }
+    } else if (s.name === 'autumn') {
+      // Autumn occasional fallen wood/food drop
+      this._autumnDropTimer -= dt;
+      if (this._autumnDropTimer <= 0) {
+        this._autumnDropTimer = 20;
+        const resources = gameState.world.resources;
+        if (resources.length < 16) {
+          const tree = this.findNearestResource(
+            gameState.world.island.cx,
+            gameState.world.island.cy,
+            'wood'
+          );
+          if (tree) {
+            const drop = this.createResource('food', tree.x + (Math.random() - 0.5) * 44, tree.y + 18);
+            drop.z = 16;
+            drop.vz = 40;
+            resources.push(drop);
+            this.spawnDust(drop.x, drop.y, 4, '#e8963c');
+          }
+        }
+      }
+    }
+
+    // Periodic save every 10s
+    this._seasonSaveTimer += dt;
+    if (this._seasonSaveTimer >= 10) {
+      this._seasonSaveTimer = 0;
+      this._saveSeason();
+    }
+
+    // Subtle flame particles on any burning dry tree
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.burning && Math.random() < dt * 4.5) {
+        this.spawnFlame(r.x + (Math.random() - 0.5) * 18, r.y - 32);
+      }
+    }
+  }
+
+  _updateWeather(dt) {
+    const s = gameState.season;
+    const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
+    if (!cfg.particleColor) return;
+
+    const pool = s.weatherParticles;
+    const isSnow = s.name === 'winter';
+    const swayAmp = isSnow ? 14 : 26;
+
+    for (let i = 0; i < SEASON_PARTICLE_POOL_SIZE; i++) {
+      const p = pool[i];
+      p.phase += dt * (isSnow ? 1.6 : 2.1);
+      p.x += (p.vx + Math.sin(p.phase) * swayAmp) * dt;
+      p.y += p.vy * dt;
+
+      if (p.y > WORLD_HEIGHT + 8) {
+        p.y = -8;
+        p.x = (p.x + WORLD_WIDTH + 137) % WORLD_WIDTH;
+      }
+      if (p.x < -8) p.x = WORLD_WIDTH + 8;
+      else if (p.x > WORLD_WIDTH + 8) p.x = -8;
+    }
+  }
+
+  /**
+   * Extinguishes burning trees inside the Rain radius and returns how many were saved.
+   */
+  extinguishTreesInRadius(x, y, radius) {
+    let extinguished = 0;
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.burning && Math.hypot(r.x - x, r.y - y) <= radius) {
+        r.burning = false;
+        extinguished++;
+        this.spawnDust(r.x, r.y - 24, 6, '#e0f7fa');
+      }
+    }
+    return extinguished;
   }
 
   _resolveResourceCollisions() {
@@ -872,6 +1086,30 @@ export class WorldSystem {
 
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
+
+    // 7. Lightweight seasonal tint overlay (<= 0.12 alpha) + 45-particle weather pool
+    this._renderSeasonAtmosphere(ctx);
+  }
+
+  _renderSeasonAtmosphere(ctx) {
+    const s = gameState.season;
+    const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
+
+    // 1 subtle full-world seasonal tint (alpha <= 0.12 baked into overlayColor)
+    if (cfg.overlayColor) {
+      ctx.fillStyle = cfg.overlayColor;
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    }
+
+    // Reusable 45-particle pool for Spring blossoms / Autumn leaves / Winter snow
+    if (cfg.particleColor) {
+      ctx.fillStyle = cfg.particleColor;
+      const pool = s.weatherParticles;
+      for (let i = 0; i < SEASON_PARTICLE_POOL_SIZE; i++) {
+        const p = pool[i];
+        ctx.fillRect(Math.round(p.x), Math.round(p.y), p.size, p.size);
+      }
+    }
   }
 
   _renderInfluenceRing(ctx) {

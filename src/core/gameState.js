@@ -1,8 +1,8 @@
 /**
- * Single Source of Truth for BW2-Pixel (v0.4-miracles).
+ * Single Source of Truth for BW2-Pixel (v0.5-world-life).
  * Holds world dimensions, island bounds, viewport transform, resources,
  * buildings, villagers, White Wolf creature state, belief/mana/alignment,
- * pooled effects, miracle stroke & active zones, and God Hand state.
+ * 4-season cycle state, pooled effects, miracle stroke & active zones, and God Hand state.
  */
 
 export const WORLD_WIDTH = 960;
@@ -15,6 +15,57 @@ export const HAND_STATE = Object.freeze({
   PET: 'Pet',
   SLAP: 'Slap',
   DRAW_MIRACLE: 'DrawMiracle',
+});
+
+export const SEASON_DURATION = 75;
+export const SEASON_ORDER = Object.freeze(['spring', 'summer', 'autumn', 'winter']);
+export const SEASON_PARTICLE_POOL_SIZE = 45;
+
+export const SEASON_CONFIG = Object.freeze({
+  spring: Object.freeze({
+    name: 'spring',
+    growthMult: 1.4,
+    harvestMult: 1.2,
+    harvestDryMult: 1.2,
+    targetMoisture: 0.7,
+    prayMult: 1.0,
+    foodConsumeMult: 1.0,
+    overlayColor: 'rgba(255, 224, 236, 0.06)',
+    particleColor: '#ffd1dc',
+  }),
+  summer: Object.freeze({
+    name: 'summer',
+    growthMult: 1.1,
+    harvestMult: 1.3,
+    harvestDryMult: 0.6,
+    targetMoisture: 0.25,
+    prayMult: 1.0,
+    foodConsumeMult: 1.0,
+    overlayColor: 'rgba(255, 208, 105, 0.09)',
+    particleColor: null,
+  }),
+  autumn: Object.freeze({
+    name: 'autumn',
+    growthMult: 0.8,
+    harvestMult: 1.5,
+    harvestDryMult: 1.5,
+    targetMoisture: 0.55,
+    prayMult: 1.25,
+    foodConsumeMult: 1.0,
+    overlayColor: 'rgba(232, 138, 62, 0.09)',
+    particleColor: '#e8963c',
+  }),
+  winter: Object.freeze({
+    name: 'winter',
+    growthMult: 0.0,
+    harvestMult: 0.25,
+    harvestDryMult: 0.25,
+    targetMoisture: 0.65,
+    prayMult: 1.0,
+    foodConsumeMult: 1.25,
+    overlayColor: 'rgba(182, 220, 255, 0.11)',
+    particleColor: '#eef8ff',
+  }),
 });
 
 export const EFFECT_POOL_SIZE = 192;
@@ -42,6 +93,21 @@ function createEffectPool() {
   return pool;
 }
 
+function createWeatherPool() {
+  const pool = new Array(SEASON_PARTICLE_POOL_SIZE);
+  for (let i = 0; i < SEASON_PARTICLE_POOL_SIZE; i++) {
+    pool[i] = {
+      x: (i * 73) % WORLD_WIDTH,
+      y: (i * 47) % WORLD_HEIGHT,
+      vx: -12 + (i % 5) * 4,
+      vy: 18 + (i % 4) * 7,
+      size: i % 3 === 0 ? 4 : 3,
+      phase: i * 0.65,
+    };
+  }
+  return pool;
+}
+
 function createStrokePool() {
   const pts = new Array(MAX_STROKE_POINTS);
   for (let i = 0; i < MAX_STROKE_POINTS; i++) {
@@ -55,7 +121,7 @@ function createMiracleZonePool() {
   for (let i = 0; i < MAX_MIRACLE_ZONES; i++) {
     zones[i] = {
       active: false,
-      type: 'rain', // 'rain' | 'fire'
+      type: 'rain', // 'rain' | 'fire' | 'campfire'
       x: 0,
       y: 0,
       radius: 120,
@@ -94,6 +160,19 @@ export function createInitialGameState() {
       buildings: [],
       /** @type {Array<object>} */
       effects: createEffectPool(),
+    },
+    season: {
+      index: 0,
+      name: 'spring',
+      year: 1,
+      timer: 0,
+      duration: SEASON_DURATION,
+      moisture: SEASON_CONFIG.spring.targetMoisture,
+      growthMult: SEASON_CONFIG.spring.growthMult,
+      harvestMult: SEASON_CONFIG.spring.harvestMult,
+      prayMult: SEASON_CONFIG.spring.prayMult,
+      foodConsumeMult: SEASON_CONFIG.spring.foodConsumeMult,
+      weatherParticles: createWeatherPool(),
     },
     village: {
       /** @type {Array<object>} */
