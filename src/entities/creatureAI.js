@@ -29,8 +29,18 @@ const FRAME_W = 384;
 const FRAME_H = 256;
 const WALK_SPEED = 66;
 const MIN_WEIGHT = 5;
-const MAX_WEIGHT = 95;
-const LAST_ACTION_MEMORY = 10.0;
+const MAX_WEIGHT = 100;
+const MEMORY_WINDOW = 10.0;
+const BASE_REWARD = 18;
+const BASE_PUNISH = -22;
+const WEIGHTS_STORAGE_KEY = 'bw2_pixel_creature_weights_v1';
+
+const DEFAULT_WEIGHTS = Object.freeze({
+  help_gather: 30,
+  entertain: 25,
+  steal_food: 22,
+  scare_villager: 23,
+});
 
 export class CreatureAISystem {
   /**
@@ -39,18 +49,61 @@ export class CreatureAISystem {
   constructor(worldSystem) {
     this.world = worldSystem;
 
-    // Pre-allocated event payloads (zero GC in update loop)
+    // Pre-allocated buffers & event payloads (zero GC in update loop)
+    this._contextWeights = [0, 0, 0, 0];
     this._alignPayload = { delta: 0, reason: '' };
     this._scarePayload = { x: 0, y: 0, radius: 135 };
     this._needPayload = { villager: null, amount: 4 };
+    this._learnedPayload = { action: null, delta: 0, newWeight: 0, decay: 0 };
+    this._confusedPayload = { reason: 'memory_expired', x: 0, y: 0 };
 
     this._onPetted = this._onPetted.bind(this);
     this._onSlapped = this._onSlapped.bind(this);
     this._onMiracleCast = this._onMiracleCast.bind(this);
   }
 
+  _loadWeights() {
+    const weights = {
+      help_gather: DEFAULT_WEIGHTS.help_gather,
+      entertain: DEFAULT_WEIGHTS.entertain,
+      steal_food: DEFAULT_WEIGHTS.steal_food,
+      scare_villager: DEFAULT_WEIGHTS.scare_villager,
+    };
+
+    try {
+      if (typeof localStorage === 'undefined') return weights;
+      const raw = localStorage.getItem(WEIGHTS_STORAGE_KEY);
+      if (!raw) return weights;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return weights;
+
+      for (let i = 0; i < ACTION_KEYS.length; i++) {
+        const key = ACTION_KEYS[i];
+        const val = parsed[key];
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          weights[key] = Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, Math.round(val)));
+        }
+      }
+    } catch {
+      // Fall back to default weights if localStorage is unavailable or corrupted.
+    }
+
+    return weights;
+  }
+
+  _saveWeights(weights) {
+    try {
+      if (typeof localStorage === 'undefined' || !weights) return;
+      localStorage.setItem(WEIGHTS_STORAGE_KEY, JSON.stringify(weights));
+    } catch {
+      // Ignore quota / privacy mode errors cleanly.
+    }
+  }
+
   init() {
     const { cx, cy } = gameState.world.island;
+    const initialWeights = this._loadWeights();
+
     gameState.creature = {
       id: 'wolf_white',
       entityType: 'creature',
@@ -72,13 +125,8 @@ export class CreatureAISystem {
       animColOffset: 0,
       animTimer: 0,
       animFrame: 0,
-      // Learned behavior weight table
-      weights: {
-        help_gather: 30,
-        entertain: 25,
-        steal_food: 22,
-        scare_villager: 23,
-      },
+      // Learned behavior weight table (persisted via localStorage)
+      weights: initialWeights,
       // Active & remembered action
       currentAction: null,
       phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid'
@@ -92,8 +140,10 @@ export class CreatureAISystem {
       actionDone: false,
       happyTimer: 0,
       stunTimer: 0,
-      feedbackType: null, // 'pet' | 'slap' | 'curious' | 'afraid' | null
+      feedbackType: null, // 'pet' | 'slap' | 'curious' | 'afraid' | 'confused' | null
       feedbackTimer: 0,
+      learnSign: null, // '+' | '-' | null
+      learnSignTimer: 0,
     };
 
     eventBus.on('CREATURE_PETTED', this._onPetted);
@@ -113,6 +163,8 @@ export class CreatureAISystem {
       const nx = dist > 1 ? dx / dist : 1;
       const ny = dist > 1 ? dy / dist : 0;
       c.phase = 'afraid';
+      c.currentAction = null;
+      c.actionDone = false;
       c.carryingKind = null;
       c.targetX = c.x + nx * 150;
       c.targetY = c.y + ny * 110;
@@ -123,6 +175,8 @@ export class CreatureAISystem {
       c.scaleY = 1.14;
     } else if ((payload.type === 'rain' || payload.type === 'food') && dist <= 320) {
       c.phase = 'curious';
+      c.currentAction = null;
+      c.actionDone = false;
       c.carryingKind = null;
       c.targetX = payload.x + (c.x < payload.x ? -42 : 42);
       c.targetY = payload.y + 12;
@@ -155,29 +209,69 @@ export class CreatureAISystem {
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
   }
 
+  _emitConfused(c) {
+    c.feedbackType = 'confused';
+    c.feedbackTimer = 1.6;
+    c.learnSign = null;
+    c.learnSignTimer = 0;
+    this._confusedPayload.reason = 'memory_expired';
+    this._confusedPayload.x = c.x;
+    this._confusedPayload.y = c.y;
+    eventBus.emit('CREATURE_CONFUSED', this._confusedPayload);
+  }
+
+  _applyLearning(c, action, baseDelta) {
+    const decay = Math.max(0, Math.min(1, c.lastActionTimer / MEMORY_WINDOW));
+    let delta = Math.round(baseDelta * decay);
+    if (delta === 0) {
+      delta = baseDelta > 0 ? 1 : -1;
+    }
+
+    const nextWeight = Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, c.weights[action] + delta));
+    c.weights[action] = nextWeight;
+    this._saveWeights(c.weights);
+
+    c.learnSign = delta > 0 ? '+' : '-';
+    c.learnSignTimer = 1.6;
+
+    this._learnedPayload.action = action;
+    this._learnedPayload.delta = delta;
+    this._learnedPayload.newWeight = nextWeight;
+    this._learnedPayload.decay = decay;
+    eventBus.emit('CREATURE_LEARNED', this._learnedPayload);
+  }
+
   _onPetted() {
     const c = gameState.creature;
     if (!c) return;
 
-    const action = c.lastAction || c.currentAction;
-    if (action && c.weights[action] !== undefined) {
-      c.weights[action] = Math.min(MAX_WEIGHT, c.weights[action] + 18);
+    const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
+    const rememberedAction = hasMemory ? c.lastAction : null;
+
+    if (hasMemory) {
+      this._applyLearning(c, rememberedAction, BASE_REWARD);
+      if (c.phase !== 'stunned') {
+        c.feedbackType = 'pet';
+        c.feedbackTimer = 1.6;
+      }
+    } else if (c.phase !== 'stunned') {
+      this._emitConfused(c);
     }
 
-    c.happyTimer = 1.5;
-    c.feedbackType = 'pet';
-    c.feedbackTimer = 1.6;
-    c.scaleX = 1.14;
-    c.scaleY = 0.88;
+    if (c.phase !== 'stunned') {
+      c.happyTimer = 1.5;
+      c.scaleX = 1.14;
+      c.scaleY = 0.88;
+    }
 
     // Spawn pixel hearts & golden sparkles
     this.world.spawnHeart(c.x - 10, c.y - c.renderH + 4);
     this.world.spawnHeart(c.x + 12, c.y - c.renderH - 2);
     this.world.spawnSpark(c.x, c.y - c.renderH - 8, '#ffe885');
 
-    if (this._isGoodAction(action)) {
+    if (this._isGoodAction(rememberedAction)) {
       this._emitAlignment(8, 'pet_good_behavior');
-    } else if (this._isEvilAction(action)) {
+    } else if (this._isEvilAction(rememberedAction)) {
       this._emitAlignment(-8, 'pet_evil_behavior');
     } else {
       this._emitAlignment(3, 'pet_neutral');
@@ -188,16 +282,22 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c) return;
 
-    const action = c.lastAction || c.currentAction;
-    if (action && c.weights[action] !== undefined) {
-      c.weights[action] = Math.max(MIN_WEIGHT, c.weights[action] - 24);
+    const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
+    const rememberedAction = hasMemory ? c.lastAction : null;
+
+    if (hasMemory) {
+      this._applyLearning(c, rememberedAction, BASE_PUNISH);
+    } else {
+      this._emitConfused(c);
     }
 
     // Interrupt current behavior into brief confused/stunned state
     c.phase = 'stunned';
+    c.currentAction = null;
+    c.actionDone = false;
     c.stunTimer = 1.9;
     c.carryingKind = null;
-    c.feedbackType = 'slap';
+    c.feedbackType = hasMemory ? 'slap' : 'confused';
     c.feedbackTimer = 1.8;
     c.scaleX = 0.84;
     c.scaleY = 1.16;
@@ -215,24 +315,52 @@ export class CreatureAISystem {
     this.world.spawnStar(c.x + 12, c.y - c.renderH + 4);
     this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
 
-    if (this._isEvilAction(action)) {
+    if (this._isEvilAction(rememberedAction)) {
       this._emitAlignment(3, 'slap_evil_discipline');
     } else {
       this._emitAlignment(-10, 'slap_cruel');
     }
   }
 
+  /**
+   * Contextual Weighted Roulette selection with zero heap allocations.
+   */
   _pickWeightedAction() {
-    const w = gameState.creature.weights;
+    const c = gameState.creature;
+    const w = c.weights;
+    const cw = this._contextWeights;
+    const village = gameState.village;
+    const alignment = gameState.belief.alignment;
+    const hasVillagers = village.villagers.length > 0;
+    const hasUnfinished = Boolean(this.world.findUnfinishedBuilding());
+
     let total = 0;
     for (let i = 0; i < ACTION_KEYS.length; i++) {
-      total += w[ACTION_KEYS[i]];
+      const key = ACTION_KEYS[i];
+      let mult = 1.0;
+
+      if (key === CREATURE_ACTION.HELP_GATHER) {
+        if (village.wood < 15 || village.food < 25 || hasUnfinished) mult = 1.45;
+      } else if (key === CREATURE_ACTION.ENTERTAIN) {
+        if (!hasVillagers) mult = 0.15;
+        else if (alignment >= 20) mult = 1.3;
+      } else if (key === CREATURE_ACTION.STEAL_FOOD) {
+        if (village.food <= 5) mult = 0.2;
+        else if (village.food >= 70) mult = 1.3;
+      } else if (key === CREATURE_ACTION.SCARE_VILLAGER) {
+        if (!hasVillagers) mult = 0.15;
+        else if (alignment <= -20) mult = 1.45;
+      }
+
+      const val = Math.max(1, w[key] * mult);
+      cw[i] = val;
+      total += val;
     }
+
     let roll = Math.random() * total;
     for (let i = 0; i < ACTION_KEYS.length; i++) {
-      const key = ACTION_KEYS[i];
-      roll -= w[key];
-      if (roll <= 0) return key;
+      roll -= cw[i];
+      if (roll <= 0) return ACTION_KEYS[i];
     }
     return CREATURE_ACTION.HELP_GATHER;
   }
@@ -241,7 +369,7 @@ export class CreatureAISystem {
     const action = this._pickWeightedAction();
     c.currentAction = action;
     c.lastAction = action;
-    c.lastActionTimer = LAST_ACTION_MEMORY;
+    c.lastActionTimer = MEMORY_WINDOW;
     c.actionDone = false;
     c.carryingKind = null;
 
@@ -366,6 +494,10 @@ export class CreatureAISystem {
       c.feedbackTimer = Math.max(0, c.feedbackTimer - dt);
       if (c.feedbackTimer === 0) c.feedbackType = null;
     }
+    if (c.learnSignTimer > 0) {
+      c.learnSignTimer = Math.max(0, c.learnSignTimer - dt);
+      if (c.learnSignTimer === 0) c.learnSign = null;
+    }
 
     // Decay lastAction memory (keeps memory alive for 10s after action)
     if (c.lastActionTimer > 0 && c.phase !== 'perform') {
@@ -451,7 +583,7 @@ export class CreatureAISystem {
           c.stateTimer = 2.6;
           c.actionDone = false;
           c.lastAction = c.currentAction;
-          c.lastActionTimer = LAST_ACTION_MEMORY;
+          c.lastActionTimer = MEMORY_WINDOW;
         }
       } else if (c.stateTimer <= 0) {
         this._enterWander(c);
@@ -468,7 +600,7 @@ export class CreatureAISystem {
         gameState.village.wood += 12;
         gameState.village.food += 10;
         c.lastAction = CREATURE_ACTION.HELP_GATHER;
-        c.lastActionTimer = LAST_ACTION_MEMORY;
+        c.lastActionTimer = MEMORY_WINDOW;
 
         this.world.spawnSpark(c.x, c.y - 44, '#ffe885');
         this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
@@ -519,7 +651,7 @@ export class CreatureAISystem {
 
       if (c.stateTimer <= 0) {
         c.lastAction = c.currentAction;
-        c.lastActionTimer = LAST_ACTION_MEMORY;
+        c.lastActionTimer = MEMORY_WINDOW;
         this._enterWander(c);
       }
     }
@@ -657,7 +789,9 @@ export class CreatureAISystem {
 
   _renderCreatureBadge(ctx, c, x, y) {
     let icon = null;
-    if (c.phase === 'stunned' || c.feedbackType === 'slap') {
+    if (c.feedbackType === 'confused') {
+      icon = 'confused';
+    } else if (c.phase === 'stunned' || c.feedbackType === 'slap') {
       icon = 'stun';
     } else if (c.phase === 'afraid' || c.feedbackType === 'afraid') {
       icon = 'scare_villager';
@@ -669,55 +803,79 @@ export class CreatureAISystem {
       icon = c.currentAction;
     }
 
-    if (!icon) return;
-
     const ix = Math.round(x);
     const iy = Math.round(y + Math.sin(gameState.time * 5) * 2);
 
-    ctx.save();
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.78)';
-    ctx.fillRect(ix - 9, iy - 8, 18, 15);
-    ctx.strokeStyle =
-      icon === 'steal_food' || icon === 'scare_villager' || icon === 'stun'
-        ? 'rgba(255, 110, 110, 0.7)'
-        : 'rgba(255, 240, 175, 0.7)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(ix - 9, iy - 8, 18, 15);
+    if (icon) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(13, 27, 42, 0.78)';
+      ctx.fillRect(ix - 9, iy - 8, 18, 15);
+      ctx.strokeStyle =
+        icon === 'steal_food' || icon === 'scare_villager' || icon === 'stun'
+          ? 'rgba(255, 110, 110, 0.7)'
+          : 'rgba(255, 240, 175, 0.7)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ix - 9, iy - 8, 18, 15);
 
-    if (icon === 'heart' || icon === 'entertain') {
-      ctx.fillStyle = '#ff6b81';
-      ctx.fillRect(ix - 4, iy - 4, 3, 3);
-      ctx.fillRect(ix + 1, iy - 4, 3, 3);
-      ctx.fillRect(ix - 5, iy - 2, 10, 3);
-      ctx.fillRect(ix - 3, iy + 1, 6, 2);
-      ctx.fillRect(ix - 1, iy + 3, 2, 2);
-    } else if (icon === 'curious') {
-      ctx.fillStyle = '#80f5ff';
-      ctx.fillRect(ix - 3, iy - 5, 6, 2);
-      ctx.fillRect(ix + 1, iy - 3, 2, 2);
-      ctx.fillRect(ix - 1, iy - 1, 2, 2);
-      ctx.fillRect(ix - 1, iy + 2, 2, 2);
-    } else if (icon === 'stun') {
-      ctx.fillStyle = '#ffd54f';
-      ctx.fillRect(ix - 4, iy - 4, 3, 3);
-      ctx.fillRect(ix + 1, iy - 1, 3, 3);
-      ctx.fillRect(ix - 2, iy + 2, 2, 2);
-    } else if (icon === 'help_gather') {
-      ctx.fillStyle = '#8d5524';
-      ctx.fillRect(ix - 5, iy - 2, 10, 5);
-      ctx.fillStyle = '#ffd54f';
-      ctx.fillRect(ix + 3, iy - 2, 2, 5);
-    } else if (icon === 'steal_food') {
-      ctx.fillStyle = '#e67e22';
-      ctx.fillRect(ix - 5, iy - 3, 7, 6);
-      ctx.fillStyle = '#f5f5f5';
-      ctx.fillRect(ix + 2, iy - 1, 4, 2);
-    } else if (icon === 'scare_villager') {
-      ctx.fillStyle = '#ff5252';
-      ctx.fillRect(ix - 1, iy - 5, 2, 6);
-      ctx.fillRect(ix - 1, iy + 2, 2, 2);
+      if (icon === 'heart' || icon === 'entertain') {
+        ctx.fillStyle = '#ff6b81';
+        ctx.fillRect(ix - 4, iy - 4, 3, 3);
+        ctx.fillRect(ix + 1, iy - 4, 3, 3);
+        ctx.fillRect(ix - 5, iy - 2, 10, 3);
+        ctx.fillRect(ix - 3, iy + 1, 6, 2);
+        ctx.fillRect(ix - 1, iy + 3, 2, 2);
+      } else if (icon === 'confused') {
+        ctx.fillStyle = '#fff59d';
+        ctx.fillRect(ix - 3, iy - 5, 6, 2);
+        ctx.fillRect(ix + 1, iy - 3, 2, 2);
+        ctx.fillRect(ix - 1, iy - 1, 2, 2);
+        ctx.fillRect(ix - 1, iy + 2, 2, 2);
+      } else if (icon === 'curious') {
+        ctx.fillStyle = '#80f5ff';
+        ctx.fillRect(ix - 3, iy - 5, 6, 2);
+        ctx.fillRect(ix + 1, iy - 3, 2, 2);
+        ctx.fillRect(ix - 1, iy - 1, 2, 2);
+        ctx.fillRect(ix - 1, iy + 2, 2, 2);
+      } else if (icon === 'stun') {
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(ix - 4, iy - 4, 3, 3);
+        ctx.fillRect(ix + 1, iy - 1, 3, 3);
+        ctx.fillRect(ix - 2, iy + 2, 2, 2);
+      } else if (icon === 'help_gather') {
+        ctx.fillStyle = '#8d5524';
+        ctx.fillRect(ix - 5, iy - 2, 10, 5);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(ix + 3, iy - 2, 2, 5);
+      } else if (icon === 'steal_food') {
+        ctx.fillStyle = '#e67e22';
+        ctx.fillRect(ix - 5, iy - 3, 7, 6);
+        ctx.fillStyle = '#f5f5f5';
+        ctx.fillRect(ix + 2, iy - 1, 4, 2);
+      } else if (icon === 'scare_villager') {
+        ctx.fillStyle = '#ff5252';
+        ctx.fillRect(ix - 1, iy - 5, 2, 6);
+        ctx.fillRect(ix - 1, iy + 2, 2, 2);
+      }
+
+      ctx.restore();
     }
 
-    ctx.restore();
+    // Crisp pixel '+' or '-' badge when the Wolf just learned from Reward/Punish
+    if (c.learnSign && c.learnSignTimer > 0) {
+      const lx = ix + (icon ? 16 : 0);
+      const ly = Math.round(iy - (1.6 - c.learnSignTimer) * 6);
+      ctx.save();
+      ctx.fillStyle = 'rgba(13, 27, 42, 0.82)';
+      ctx.fillRect(lx - 6, ly - 6, 12, 12);
+      if (c.learnSign === '+') {
+        ctx.fillStyle = '#76ff03';
+        ctx.fillRect(lx - 4, ly - 1, 8, 2);
+        ctx.fillRect(lx - 1, ly - 4, 2, 8);
+      } else {
+        ctx.fillStyle = '#ff5252';
+        ctx.fillRect(lx - 4, ly - 1, 8, 2);
+      }
+      ctx.restore();
+    }
   }
 }
