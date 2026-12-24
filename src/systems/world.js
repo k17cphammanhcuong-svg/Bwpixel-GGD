@@ -101,6 +101,15 @@ export class WorldSystem {
     this._expansionTimer = 12;
     this._windmillTimer = 8;
     this._altarTimer = 10;
+    this._pathStampCtx = null;
+
+    // Pre-allocated soft cloud shadows drifting slowly across the island (zero GC)
+    this._clouds = [
+      { x: 180, y: 260, rx: 125, ry: 46, speed: 14 },
+      { x: 690, y: 420, rx: 155, ry: 54, speed: 11 },
+      { x: 1180, y: 310, rx: 135, ry: 48, speed: 16 },
+      { x: 460, y: 740, rx: 145, ry: 50, speed: 12 },
+    ];
   }
 
   _applySeasonConfig(s) {
@@ -315,6 +324,21 @@ export class WorldSystem {
     }
 
     this.terrainCanvas = canvas;
+    this._pathStampCtx = ctx;
+  }
+
+  /**
+   * Stamps a tiny subtle dirt-path pixel onto the offscreen terrain canvas
+   * where villagers frequently walk (Desire Paths).
+   */
+  stampPath(x, y) {
+    const pctx = this._pathStampCtx;
+    if (!pctx) return;
+    if (this.getIslandFactor(x, y) >= 0.85) return;
+    const gx = Math.round(x / PIXEL_TILE) * PIXEL_TILE;
+    const gy = Math.round(y / PIXEL_TILE) * PIXEL_TILE;
+    pctx.fillStyle = 'rgba(205, 178, 122, 0.09)';
+    pctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
   }
 
   _initWaveSeeds() {
@@ -953,7 +977,7 @@ export class WorldSystem {
     this._expansionTimer = 12;
 
     if (this.findUnfinishedBuilding()) return;
-    if (gameState.world.buildings.length >= 11) return;
+    if (gameState.world.buildings.length >= 13) return;
 
     const v = gameState.village;
     if (v.wood < 24 || v.stone < 10) return;
@@ -965,8 +989,12 @@ export class WorldSystem {
       nextDef = { type: 'windmill', spriteKey: 'windmill', w: 78, h: 86, r: 36 };
     } else if (v.villagers.length >= v.housingCap - 1 && houses < 4) {
       nextDef = { type: 'house', spriteKey: 'house', w: 72, h: 78, r: 34 };
+    } else if (this._countBuildingType('market') === 0 && houses >= 2) {
+      nextDef = { type: 'market', spriteKey: 'market', w: 80, h: 80, r: 36 };
     } else if (this._countBuildingType('mine_tunnel') === 0 && houses >= 2) {
       nextDef = { type: 'mine_tunnel', spriteKey: 'mine_tunnel', w: 80, h: 72, r: 36 };
+    } else if (this._countBuildingType('school') === 0 && houses >= 3) {
+      nextDef = { type: 'school', spriteKey: 'school', w: 76, h: 86, r: 36 };
     } else if (this._countBuildingType('altar') === 0 && gameState.belief.totalBelief >= 110) {
       nextDef = { type: 'altar', spriteKey: 'altar', w: 78, h: 80, r: 36 };
     } else if (this._countBuildingType('wonder') === 0 && gameState.belief.totalBelief >= 220 && houses >= 3) {
@@ -1092,7 +1120,34 @@ export class WorldSystem {
     }
   }
 
+  _getNightFactor() {
+    // Smooth gentle 110s day/dusk/night wave (0 = bright day, 1 = soft twilight night)
+    const wave = Math.sin((gameState.time / 110) * Math.PI * 2 - Math.PI * 0.5);
+    return Math.max(0, (wave - 0.15) / 0.85);
+  }
+
   _updateWeather(dt) {
+    // Update drifting cloud shadows in all seasons
+    const clouds = this._clouds;
+    for (let i = 0; i < clouds.length; i++) {
+      const c = clouds[i];
+      c.x += c.speed * dt;
+      if (c.x - c.rx > WORLD_WIDTH + 60) {
+        c.x = -c.rx - 40;
+      }
+    }
+
+    // Subtle chimney smoke puffs on built houses
+    if (Math.random() < dt * 1.8) {
+      const buildings = gameState.world.buildings;
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (b.built && b.type === 'house' && Math.random() < 0.35) {
+          this.spawnDust(b.x + 14, b.y - b.renderH + 14, 1, 'rgba(235,240,245,0.65)');
+        }
+      }
+    }
+
     const s = gameState.season;
     const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
     if (!cfg.particleColor) return;
@@ -1211,7 +1266,7 @@ export class WorldSystem {
   }
 
   render(ctx) {
-    // 1. Static cached pixel-art island terrain
+    // 1. Static cached pixel-art island terrain (with worn desire paths)
     if (this.terrainCanvas) {
       ctx.drawImage(this.terrainCanvas, 0, 0);
     }
@@ -1219,10 +1274,13 @@ export class WorldSystem {
     // 2. Animated ocean wave glints
     this._renderWaves(ctx);
 
+    // 2b. Soft drifting cloud shadows over the island
+    this._renderClouds(ctx);
+
     // 3. Influence Ring on ground around the Shrine
     this._renderInfluenceRing(ctx);
 
-    // 3b. Active Miracle ground zones (Rain hydration / Fire scorch)
+    // 3b. Active Miracle ground zones (Rain hydration / Fire scorch / Campfire)
     if (this._miracleRenderer) {
       this._miracleRenderer.renderZones(ctx);
     }
@@ -1267,8 +1325,21 @@ export class WorldSystem {
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
 
-    // 7. Lightweight seasonal tint overlay (<= 0.12 alpha) + 45-particle weather pool
+    // 7. Lightweight seasonal tint + Alignment shift + Day/Night cycle + 45-particle weather pool
     this._renderSeasonAtmosphere(ctx);
+  }
+
+  _renderClouds(ctx) {
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 32, 42, 0.11)';
+    const clouds = this._clouds;
+    for (let i = 0; i < clouds.length; i++) {
+      const c = clouds[i];
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, c.rx, c.ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   _renderSeasonAtmosphere(ctx) {
@@ -1279,6 +1350,47 @@ export class WorldSystem {
     if (cfg.overlayColor) {
       ctx.fillStyle = cfg.overlayColor;
       ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    }
+
+    // Subtle Alignment World Shift (Good: sunlit gold, Evil: dark crimson/violet haze)
+    const align = gameState.belief.alignment;
+    if (align > 40) {
+      ctx.fillStyle = 'rgba(255, 240, 150, 0.06)';
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    } else if (align < -40) {
+      ctx.fillStyle = 'rgba(95, 22, 42, 0.09)';
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+    }
+
+    // Gentle Day/Dusk/Night wash (max alpha 0.17 so pixel art stays clear on mobile)
+    const night = this._getNightFactor();
+    if (night > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.17, night * 0.17);
+      ctx.fillStyle = '#0e1d3a';
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.restore();
+
+      // Warm lantern glows on built houses, shrine, and wonder at night
+      const buildings = gameState.world.buildings;
+      ctx.save();
+      ctx.globalAlpha = Math.min(0.32, night * 0.34);
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (!b.built) continue;
+        if (b.type === 'shrine' || b.type === 'wonder' || b.type === 'altar') {
+          ctx.fillStyle = '#80f5ff';
+          ctx.beginPath();
+          ctx.arc(b.x, b.y - b.renderH * 0.55, 28, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (b.type === 'house' || b.type === 'market' || b.type === 'school') {
+          ctx.fillStyle = '#ffd54f';
+          ctx.beginPath();
+          ctx.arc(b.x, b.y - 18, 22, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
     }
 
     // Reusable 45-particle pool for Spring blossoms / Autumn leaves / Winter snow
@@ -1493,8 +1605,12 @@ export class WorldSystem {
       this._renderFallbackSprite(ctx, r);
     }
 
-    // Persistent flame indicator when a dry tree is burning (visible even if particle pool is full)
+    // Persistent flame indicator + charred tint when a dry tree is burning
     if (r.burning) {
+      ctx.fillStyle = 'rgba(62, 24, 14, 0.36)';
+      ctx.beginPath();
+      ctx.ellipse(0, -r.renderH * 0.45, r.renderW * 0.38, r.renderH * 0.42, 0, 0, Math.PI * 2);
+      ctx.fill();
       const flick = Math.round(Math.sin(gameState.time * 18 + r.bobPhase) * 2);
       ctx.fillStyle = '#ff5722';
       ctx.fillRect(-7, -r.renderH * 0.58 + flick, 14, 10);

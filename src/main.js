@@ -25,6 +25,8 @@ const ASSET_MANIFEST = {
   windmill: './assets/island/windmill.png',
   mine_tunnel: './assets/island/mine_tunnel.png',
   altar: './assets/island/altar.png',
+  school: './assets/island/school.png',
+  market: './assets/island/market.png',
   boat: './assets/island/boat.png',
   wonder: './assets/island/wonder.png',
   villager_male: './assets/villager_male.png',

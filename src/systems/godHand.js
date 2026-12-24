@@ -473,6 +473,25 @@ export class GodHandSystem {
         if (hand.pointerType === 'touch' && !hand.chargedMiracle) hand.visible = false;
       }
     }
+
+    // Subtle Good/Evil ambient motes trailing the visible God Hand
+    if (hand.visible && Math.random() < dt * 8) {
+      const alignment = gameState.belief.alignment;
+      if (alignment >= 35) {
+        this.world.spawnSpark(
+          hand.x + (Math.random() - 0.5) * 18,
+          hand.y + (Math.random() - 0.5) * 14,
+          '#fff59d'
+        );
+      } else if (alignment <= -35) {
+        this.world.spawnDust(
+          hand.x + (Math.random() - 0.5) * 18,
+          hand.y + (Math.random() - 0.5) * 14,
+          1,
+          'rgba(90, 20, 35, 0.7)'
+        );
+      }
+    }
   }
 
   render(ctx) {
@@ -496,6 +515,21 @@ export class GodHandSystem {
       !isDrawing &&
       hand.hoveredType !== 'creature' &&
       !this.world.isPointInInfluence(hand.x, hand.y);
+
+    // Draw Miracle targeting rune circle on the ground so player sees exact radius before casting
+    if (chargedCfg) {
+      const inReach = this.world.isPointInInfluence(hand.x, hand.y);
+      ctx.save();
+      ctx.strokeStyle = inReach ? chargedCfg.color : '#ef5350';
+      ctx.lineWidth = 2;
+      ctx.globalAlpha = 0.58 + Math.sin(gameState.time * 6) * 0.14;
+      ctx.setLineDash([7, 6]);
+      ctx.lineDashOffset = -gameState.time * 18;
+      ctx.beginPath();
+      ctx.ellipse(hx, hy, chargedCfg.radius * 0.85, chargedCfg.radius * 0.52, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.save();
     if (outOfReach) {

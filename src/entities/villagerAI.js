@@ -121,6 +121,7 @@ export class VillagerAISystem {
             v.needIcon = 'scared';
           } else if (payload.type === 'rain' || payload.type === 'food') {
             v.faith = Math.min(100, v.faith + 14);
+            v.celebrateTimer = 2.0;
             this.world.spawnSpark(v.x, v.y - 34, payload.type === 'food' ? '#ffd54f' : '#80f5ff');
             if (payload.type === 'food' && v.hunger >= 35) {
               v.hunger = Math.max(0, v.hunger - 35);
@@ -359,6 +360,32 @@ export class VillagerAISystem {
         }
 
         v.energy = Math.max(0, v.energy - dt * drain);
+      }
+
+      if (v.celebrateTimer > 0) {
+        v.celebrateTimer = Math.max(0, v.celebrateTimer - dt);
+      }
+
+      // Cautiously sidestep if an Evil God Hand hovers right above the villager
+      const hand = gameState.godHand;
+      if (
+        hand.visible &&
+        gameState.belief.alignment <= -30 &&
+        v.state !== VILLAGER_STATE.FLEE
+      ) {
+        const hdx = v.x - hand.x;
+        const hdy = v.y - hand.y;
+        const hDist = Math.hypot(hdx, hdy);
+        if (hDist > 1 && hDist < 58) {
+          const nx = hdx / hDist;
+          const ny = hdy / hDist;
+          const sx = v.x + nx * 30 * dt;
+          const sy = v.y + ny * 30 * dt;
+          if (this.world.isPointOnIsland(sx, sy)) {
+            v.x = sx;
+            v.y = sy;
+          }
+        }
       }
 
       if (v.discipleTimer > 0) {
@@ -678,6 +705,36 @@ export class VillagerAISystem {
     }
   }
 
+  _findBalancedResource(v, kind) {
+    const resources = gameState.world.resources;
+    const villagers = gameState.village.villagers;
+    let best = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.grabbed || r.inWater || r.burning) continue;
+      if (r.kind !== kind) continue;
+
+      let assigned = 0;
+      for (let j = 0; j < villagers.length; j++) {
+        const ov = villagers[j];
+        if (ov.id !== v.id && ov.targetId === r.id) {
+          assigned++;
+        }
+      }
+
+      const d = Math.hypot(r.x - v.x, r.y - v.y);
+      // Penalize crowded resources so villagers spread naturally across the island
+      const score = d + assigned * 170;
+      if (score < bestScore) {
+        bestScore = score;
+        best = r;
+      }
+    }
+    return best;
+  }
+
   _enterState(v, nextState) {
     v.state = nextState;
     v.actionTimer = 0;
@@ -719,7 +776,7 @@ export class VillagerAISystem {
     }
 
     if (nextState === VILLAGER_STATE.GATHER_WOOD) {
-      const tree = this.world.findNearestResource(v.x, v.y, 'wood');
+      const tree = this._findBalancedResource(v, 'wood');
       if (tree) {
         v.targetId = tree.id;
         v.targetX = tree.x + (v.x < tree.x ? -22 : 22);
@@ -738,7 +795,7 @@ export class VillagerAISystem {
         v.targetY = mine.y + 16;
         return;
       }
-      const rock = this.world.findNearestResource(v.x, v.y, 'stone');
+      const rock = this._findBalancedResource(v, 'stone');
       if (rock) {
         v.targetId = rock.id;
         v.targetX = rock.x + (v.x < rock.x ? -22 : 22);
@@ -749,11 +806,17 @@ export class VillagerAISystem {
       return;
     }
 
-    // Default: Pray at Wonder (if built & alternating) or Shrine
+    // Default: Pray/gather at Wonder, Market (social faith), or Shrine
     const wonder = this.world.findBuildingByType('wonder');
+    const market = this.world.findBuildingByType('market');
     const shrine = this.world.findBuildingByType('shrine');
     const idNum = parseInt(v.id.slice(4), 10) || 1;
-    const altarTarget = wonder && wonder.built && idNum % 2 === 0 ? wonder : shrine;
+    let altarTarget = shrine;
+    if (wonder && wonder.built && idNum % 3 === 0) {
+      altarTarget = wonder;
+    } else if (market && market.built && idNum % 3 === 1 && v.faith > 35) {
+      altarTarget = market;
+    }
     if (altarTarget) {
       const angle = idNum * 1.15;
       v.targetId = altarTarget.id;
@@ -805,6 +868,10 @@ export class VillagerAISystem {
       if (this.world.isPointOnIsland(nextX, nextY)) {
         v.x = nextX;
         v.y = nextY;
+        // Gently wear grass into Desire Paths on frequent walkways
+        if (this.world.stampPath && Math.random() < dt * 2.2) {
+          this.world.stampPath(v.x, v.y);
+        }
       } else {
         // Gentle nudge inward if target is near shore
         const { cx, cy } = gameState.world.island;
@@ -823,13 +890,15 @@ export class VillagerAISystem {
     }
 
     // Arrived at target — perform action!
-    // Evil Wolf nearby makes villagers work 25% faster out of fear
+    // Evil Wolf nearby makes villagers work 25% faster out of fear; School boosts 18%
     const wolf = gameState.creature;
     const intimidated =
       wolf &&
       gameState.belief.alignment <= -25 &&
       Math.hypot(v.x - wolf.x, v.y - wolf.y) <= 150;
-    v.actionTimer += intimidated ? dt * 1.25 : dt;
+    const school = this.world.findBuildingByType('school');
+    const schoolBoost = school && school.built ? 1.18 : 1.0;
+    v.actionTimer += dt * schoolBoost * (intimidated ? 1.25 : 1.0);
 
     if (v.state === VILLAGER_STATE.EAT) {
       if (v.actionTimer >= 1.6) {
@@ -1037,6 +1106,10 @@ export class VillagerAISystem {
       v.state === VILLAGER_STATE.PRAY && v.z === 0
         ? Math.sin(gameState.time * 4 + v.bobPhase) * 1.5
         : 0;
+    const celebrateBob =
+      v.celebrateTimer > 0 && v.z === 0
+        ? Math.abs(Math.sin(gameState.time * 13 + v.bobPhase)) * 5.5
+        : 0;
 
     // Ground shadow
     ctx.save();
@@ -1064,7 +1137,7 @@ export class VillagerAISystem {
 
     // Villager sprite
     const drawX = v.x;
-    const drawY = v.y - v.z + waterBob - walkBob + prayBob;
+    const drawY = v.y - v.z + waterBob - walkBob + prayBob - celebrateBob;
     const img = gameState.assets.images[v.spriteKey];
 
     ctx.save();
