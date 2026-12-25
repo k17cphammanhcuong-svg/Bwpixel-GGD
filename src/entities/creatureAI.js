@@ -23,6 +23,13 @@ export const CREATURE_ACTION = Object.freeze({
   SCARE_VILLAGER: 'scare_villager',
 });
 
+export const CREATURE_ARCHETYPE = Object.freeze({
+  NEUTRAL: 'neutral',
+  GUARDIAN: 'guardian',
+  TRICKSTER: 'trickster',
+  TYRANT: 'tyrant',
+});
+
 const ACTION_KEYS = [
   CREATURE_ACTION.HELP_GATHER,
   CREATURE_ACTION.HELP_BUILD,
@@ -49,10 +56,12 @@ const MAX_WEIGHT = 100;
 const MEMORY_WINDOW = 10.0;
 const BASE_REWARD = 18;
 const BASE_PUNISH = -22;
-const MIN_GROWTH = 0.72;
-const MAX_GROWTH = 1.45;
-const INITIAL_GROWTH = 0.76;
-const EVOLVE_GROWTH_THRESHOLD = 1.08; // < 1.08: 4-legged cub | >= 1.08: 2-legged guardian wolf
+const MIN_GROWTH = 0.68;
+const MAX_GROWTH = 1.85; // Peak colossal deity wolf (~200x133 px, 2.57x newborn cub!)
+const INITIAL_GROWTH = 0.72;
+const EVOLVE_GROWTH_THRESHOLD = 1.05; // < 1.05: 4-legged cub | >= 1.05: 2-legged standing wolf
+const ADULT_GROWTH_THRESHOLD = 1.36; // Towers over village cottages
+const TITAN_GROWTH_THRESHOLD = 1.64; // Colossal elder beast with heavy footsteps & wider miracles
 const INITIAL_MOOD = 0.62;
 const WEIGHTS_STORAGE_KEY = 'bw2_pixel_creature_weights_v1';
 const META_STORAGE_KEY = 'bw2_pixel_creature_meta_v1';
@@ -82,6 +91,12 @@ export class CreatureAISystem {
     this._confusedPayload = { reason: 'memory_expired', x: 0, y: 0 };
     this._buildCompletePayload = { building: null };
     this._extinguishPayload = { x: 0, y: 0, saved: 0 };
+    this._fetchPayload = { x: 0, y: 0, kind: 'wood' };
+    this._evolvedPayload = { x: 0, y: 0, form: 'twoLegged', stage: 'adolescent', growth: 1.05 };
+    this._archetypePayload = { archetype: CREATURE_ARCHETYPE.NEUTRAL, prev: CREATURE_ARCHETYPE.NEUTRAL, x: 0, y: 0 };
+    this._miniMiraclePayload = { type: 'rain', outcome: 'rain', x: 0, y: 0, archetype: CREATURE_ARCHETYPE.NEUTRAL, growth: 1 };
+    this._miraclePlan = { type: null, x: 0, y: 0 };
+    this._steerPt = { x: 0, y: 0 };
 
     this._onPetted = this._onPetted.bind(this);
     this._onSlapped = this._onSlapped.bind(this);
@@ -140,10 +155,11 @@ export class CreatureAISystem {
   _loadMeta() {
     let growth = INITIAL_GROWTH;
     let mood = INITIAL_MOOD;
+    const miracleAffinity = { rain: 0, fire: 0, food: 0, heal: 0 };
     try {
-      if (typeof localStorage === 'undefined') return { growth, mood };
+      if (typeof localStorage === 'undefined') return { growth, mood, miracleAffinity };
       const raw = localStorage.getItem(META_STORAGE_KEY);
-      if (!raw) return { growth, mood };
+      if (!raw) return { growth, mood, miracleAffinity };
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed.growth === 'number' && Number.isFinite(parsed.growth)) {
         growth = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, parsed.growth));
@@ -151,22 +167,45 @@ export class CreatureAISystem {
       if (parsed && typeof parsed.mood === 'number' && Number.isFinite(parsed.mood)) {
         mood = Math.max(0, Math.min(1, parsed.mood));
       }
+      if (parsed && parsed.miracleAffinity && typeof parsed.miracleAffinity === 'object') {
+        const aff = parsed.miracleAffinity;
+        if (typeof aff.rain === 'number' && Number.isFinite(aff.rain)) {
+          miracleAffinity.rain = Math.max(0, Math.min(100, Math.round(aff.rain)));
+        }
+        if (typeof aff.fire === 'number' && Number.isFinite(aff.fire)) {
+          miracleAffinity.fire = Math.max(0, Math.min(100, Math.round(aff.fire)));
+        }
+        if (typeof aff.food === 'number' && Number.isFinite(aff.food)) {
+          miracleAffinity.food = Math.max(0, Math.min(100, Math.round(aff.food)));
+        }
+        if (typeof aff.heal === 'number' && Number.isFinite(aff.heal)) {
+          miracleAffinity.heal = Math.max(0, Math.min(100, Math.round(aff.heal)));
+        }
+      }
     } catch {
       // Ignore
     }
-    return { growth, mood };
+    return { growth, mood, miracleAffinity };
   }
 
-  _saveMeta(growth, mood) {
+  _saveMeta(growth, mood, miracleAffinity) {
     try {
       if (typeof localStorage === 'undefined') return;
       const safeGrowth = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, growth));
       const safeMood = Math.max(0, Math.min(1, mood));
+      const c = gameState.creature;
+      const aff = miracleAffinity || (c && c.miracleAffinity) || { rain: 0, fire: 0, food: 0, heal: 0 };
       localStorage.setItem(
         META_STORAGE_KEY,
         JSON.stringify({
           growth: Math.round(safeGrowth * 1000) / 1000,
           mood: Math.round(safeMood * 1000) / 1000,
+          miracleAffinity: {
+            rain: Math.round(aff.rain || 0),
+            fire: Math.round(aff.fire || 0),
+            food: Math.round(aff.food || 0),
+            heal: Math.round(aff.heal || 0),
+          },
         })
       );
     } catch {
@@ -174,32 +213,74 @@ export class CreatureAISystem {
     }
   }
 
+  _getGrowthStage(growth) {
+    if (growth >= TITAN_GROWTH_THRESHOLD) return 'titan';
+    if (growth >= ADULT_GROWTH_THRESHOLD) return 'adult';
+    if (growth >= EVOLVE_GROWTH_THRESHOLD) return 'adolescent';
+    return 'cub';
+  }
+
+  _syncSizeFromGrowth(c) {
+    const g = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, c.growth || INITIAL_GROWTH));
+    c.growth = g;
+    c.growthStage = this._getGrowthStage(g);
+    c.wolfForm = g >= EVOLVE_GROWTH_THRESHOLD ? 'twoLegged' : 'fourLegged';
+    c.spriteKey = c.wolfForm === 'twoLegged' ? 'snow_wolf' : 'snow_wolf_cub';
+    // Exact 3:2 sprite aspect ratio (matching 192x128 sheet cells) scaling smoothly from 73x49 -> 200x133 px
+    c.renderW = Math.round(108 * g);
+    c.renderH = Math.round(72 * g);
+    c.hitRadius = Math.round(36 * g);
+  }
+
   _addGrowth(c, amount) {
     if (!c || amount <= 0) return;
     const prev = c.growth;
+    const prevStage = c.growthStage || this._getGrowthStage(prev);
     const next = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, c.growth + amount));
     if (next > c.growth + 0.0005) {
       c.growth = next;
-      c.renderW = Math.round(108 * c.growth);
-      c.renderH = Math.round(72 * c.growth);
-      c.hitRadius = Math.round(36 * c.growth);
+      this._syncSizeFromGrowth(c);
 
-      // Biological form shift (strictly growth-driven, NO RPG Level/EXP!)
-      if (prev < EVOLVE_GROWTH_THRESHOLD && next >= EVOLVE_GROWTH_THRESHOLD && c.wolfForm !== 'twoLegged') {
-        c.wolfForm = 'twoLegged';
-        c.spriteKey = 'snow_wolf';
-        c.scaleX = 1.24;
+      // Tangible visual growth pop on noticeable growth spurts (e.g., direct feeding / seasons)
+      if (next - prev >= 0.04) {
+        c.scaleX = Math.max(c.scaleX, 1.13);
+        c.scaleY = Math.max(c.scaleY, 1.09);
+        this.world.spawnSpark(c.x, c.y - c.renderH * 0.7, '#ffe885');
+      }
+
+      // Biological form shift & maturity milestones (strictly organic size growth, NO RPG Level/EXP!)
+      if (prev < EVOLVE_GROWTH_THRESHOLD && next >= EVOLVE_GROWTH_THRESHOLD) {
+        c.scaleX = 1.26;
         c.scaleY = 0.82;
         c.happyTimer = 2.4;
         this.world.spawnSpark(c.x, c.y - c.renderH * 0.5, '#ffe885');
-        this.world.spawnSpark(c.x - 20, c.y - c.renderH * 0.7, '#80f5ff');
-        this.world.spawnSpark(c.x + 20, c.y - c.renderH * 0.7, '#80f5ff');
+        this.world.spawnSpark(c.x - 22, c.y - c.renderH * 0.72, '#80f5ff');
+        this.world.spawnSpark(c.x + 22, c.y - c.renderH * 0.72, '#80f5ff');
         this.world.spawnDust(c.x, c.y, 12, '#fff8c4');
         this.world.spawnHeart(c.x, c.y - c.renderH);
-        eventBus.emit('CREATURE_EVOLVED', { x: c.x, y: c.y, form: 'twoLegged', growth: next });
+        this._evolvedPayload.x = c.x;
+        this._evolvedPayload.y = c.y;
+        this._evolvedPayload.form = 'twoLegged';
+        this._evolvedPayload.stage = c.growthStage;
+        this._evolvedPayload.growth = next;
+        eventBus.emit('CREATURE_EVOLVED', this._evolvedPayload);
+      } else if (c.growthStage !== prevStage && (c.growthStage === 'adult' || c.growthStage === 'titan')) {
+        c.scaleX = 1.22;
+        c.scaleY = 0.85;
+        c.happyTimer = 2.2;
+        this.world.spawnSpark(c.x, c.y - c.renderH * 0.65, '#ffe885');
+        this.world.spawnSpark(c.x - 28, c.y - c.renderH * 0.5, '#80f5ff');
+        this.world.spawnSpark(c.x + 28, c.y - c.renderH * 0.5, '#80f5ff');
+        this.world.spawnDust(c.x, c.y, 14, '#fff8c4');
+        this._evolvedPayload.x = c.x;
+        this._evolvedPayload.y = c.y;
+        this._evolvedPayload.form = c.wolfForm;
+        this._evolvedPayload.stage = c.growthStage;
+        this._evolvedPayload.growth = next;
+        eventBus.emit('CREATURE_GROWTH_STAGE', this._evolvedPayload);
       }
 
-      this._saveMeta(c.growth, c.mood);
+      this._saveMeta(c.growth, c.mood, c.miracleAffinity);
     }
   }
 
@@ -207,7 +288,7 @@ export class CreatureAISystem {
     if (!c || !delta) return;
     c.mood = Math.max(0, Math.min(1, c.mood + delta));
     if (persist) {
-      this._saveMeta(c.growth, c.mood);
+      this._saveMeta(c.growth, c.mood, c.miracleAffinity);
     }
   }
 
@@ -222,6 +303,8 @@ export class CreatureAISystem {
       id: 'wolf_white',
       entityType: 'creature',
       wolfForm: initialForm,
+      growthStage: this._getGrowthStage(initialGrowth),
+      archetype: CREATURE_ARCHETYPE.NEUTRAL,
       spriteKey: initialForm === 'twoLegged' ? 'snow_wolf' : 'snow_wolf_cub',
       x: cx + 76,
       y: cy - 58,
@@ -244,18 +327,22 @@ export class CreatureAISystem {
       animColOffset: 0,
       animTimer: 0,
       animFrame: 0,
+      stepDustTimer: 0.35,
       // Learned behavior weight table (persisted via localStorage)
       weights: initialWeights,
-      // Learned mini-miracle affinity (0..100, builds by observing player miracles)
-      miracleAffinity: { rain: 0, fire: 0, food: 0, heal: 0 },
-      miniMiracleCooldown: BALANCE_CONFIG.WOLF_MINI_MIRACLE_CD * 0.6,
+      // Learned mini-miracle affinity (0..100, persisted via localStorage)
+      miracleAffinity: meta.miracleAffinity,
+      miniMiracleCooldown: BALANCE_CONFIG.WOLF_MINI_MIRACLE_CD * 0.55,
       miniMiracleType: null,
       // Active & remembered action
       currentAction: null,
-      phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid' | 'sleep' | 'eat_fed' | 'extinguish' | 'mini_miracle'
+      phase: 'wander', // 'wander' | 'approach' | 'approach_sleep' | 'approach_miracle' | 'hesitate' | 'fetch_go' | 'fetch_return' | 'beg' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid' | 'sleep' | 'eat_fed' | 'extinguish' | 'mini_miracle'
       lastAction: null,
       lastActionTimer: 0,
-      carryingKind: null, // 'wood' | 'food' | null
+      carryingKind: null, // 'wood' | 'stone' | 'food' | null
+      fetchResId: null,
+      fetchCooldown: 0,
+      lonelyTimer: 0,
       targetX: cx + 76,
       targetY: cy - 58,
       targetId: null,
@@ -264,11 +351,14 @@ export class CreatureAISystem {
       actionDone: false,
       happyTimer: 0,
       stunTimer: 0,
-      feedbackType: null, // 'pet' | 'slap' | 'curious' | 'afraid' | 'confused' | 'extinguish' | null
+      feedbackType: null, // 'pet' | 'slap' | 'curious' | 'afraid' | 'confused' | 'extinguish' | 'hesitate' | 'beg' | 'fetch' | 'mini_miracle' | null
       feedbackTimer: 0,
       learnSign: null, // '+' | '-' | null
       learnSignTimer: 0,
     };
+
+    this._syncSizeFromGrowth(gameState.creature);
+    this._recomputeArchetype(gameState.creature, true);
 
     this.destroy();
     this._unsubs = [
@@ -292,53 +382,149 @@ export class CreatureAISystem {
     this._unsubs.length = 0;
   }
 
+  _recomputeArchetype(c, silent = false) {
+    if (!c || !c.weights) return;
+    const w = c.weights;
+    const align = gameState.belief.alignment || 0;
+    const trust = gameState.village.wolfTrust || 0;
+    const helpScore = (w.help_gather || 0) + (w.help_build || 0);
+    const evilScore = (w.steal_food || 0) + (w.scare_villager || 0);
+    const funScore = w.entertain || 0;
+
+    let next = CREATURE_ARCHETYPE.NEUTRAL;
+    if (evilScore >= 52 || (align <= -22 && trust <= -15) || align <= -40) {
+      next = CREATURE_ARCHETYPE.TYRANT;
+    } else if (helpScore >= 56 && helpScore >= evilScore + 12 && (align >= 10 || trust >= 22)) {
+      next = CREATURE_ARCHETYPE.GUARDIAN;
+    } else if (funScore >= 34 && funScore >= (w.scare_villager || 0) + 10 && align > -22) {
+      next = CREATURE_ARCHETYPE.TRICKSTER;
+    }
+
+    if (next !== c.archetype) {
+      const prev = c.archetype;
+      c.archetype = next;
+      if (!silent) {
+        c.scaleX = 1.18;
+        c.scaleY = 0.86;
+        const sparkColor =
+          next === CREATURE_ARCHETYPE.GUARDIAN
+            ? '#ffe885'
+            : next === CREATURE_ARCHETYPE.TRICKSTER
+              ? '#69f0ae'
+              : next === CREATURE_ARCHETYPE.TYRANT
+                ? '#ff5252'
+                : '#b3e5fc';
+        this.world.spawnSpark(c.x, c.y - c.renderH * 0.65, sparkColor);
+        this.world.spawnSpark(c.x - 18, c.y - c.renderH * 0.45, sparkColor);
+        this.world.spawnSpark(c.x + 18, c.y - c.renderH * 0.45, sparkColor);
+        this._archetypePayload.archetype = next;
+        this._archetypePayload.prev = prev;
+        this._archetypePayload.x = c.x;
+        this._archetypePayload.y = c.y;
+        eventBus.emit('CREATURE_ARCHETYPE_CHANGED', this._archetypePayload);
+      }
+    }
+  }
+
   _observeWeightNudge(c, action, delta) {
     if (!c || c.weights[action] === undefined) return;
     c.weights[action] = Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, c.weights[action] + delta));
     this._saveWeights(c.weights);
     c.learnSign = delta > 0 ? '+' : '-';
     c.learnSignTimer = 1.2;
+    this._recomputeArchetype(c);
   }
 
   _onSeasonChanged() {
     const c = gameState.creature;
     if (!c) return;
-    // Steady biological growth across seasons
-    this._addGrowth(c, 0.045);
+    // Steady organic biological growth across seasons (visibly grows larger over years)
+    this._addGrowth(c, 0.055);
+  }
+
+  _shiftWolfTrust(delta) {
+    if (!delta) return;
+    const prev = gameState.village.wolfTrust || 0;
+    gameState.village.wolfTrust = Math.max(-100, Math.min(100, Math.round(prev + delta)));
+    if (gameState.creature) {
+      this._recomputeArchetype(gameState.creature);
+    }
   }
 
   /**
-   * Direct God Hand feeding: dropping a food bundle near the Wolf lets him eat,
-   * grow larger, recover stamina, and reduces his urge to steal from the Granary.
+   * Direct God Hand feeding & Play Fetch:
+   * - Dropping food near the Wolf lets him eat, grow visibly larger, recover stamina, and unlearn stealing
+   *   (extra teaching bonus if fed during the `hesitate` window!).
+   * - Throwing wood/stone onto open ground nearby triggers playful Fetch & Return.
    */
   _onResourceLanded(payload) {
     const c = gameState.creature;
     if (!c || !payload || !payload.resource) return;
     const r = payload.resource;
-    if (r.kind !== 'food' || r.grabbed || r.inWater) return;
+    if (r.grabbed || r.inWater || r.burning) return;
     if (c.phase === 'stunned' || c.phase === 'afraid') return;
 
-    if (Math.hypot(r.x - c.x, r.y - c.y) <= Math.max(95, c.hitRadius * 2.4)) {
-      if (this.world._relocateResourceToOutskirts) {
-        this.world._relocateResourceToOutskirts(r);
+    const dist = Math.hypot(r.x - c.x, r.y - c.y);
+
+    // 1. Direct feeding (including Teaching Moment intervention during `hesitate`)
+    if (r.kind === 'food') {
+      if (dist <= Math.max(105, c.hitRadius * 2.5)) {
+        const wasStealHesitate =
+          c.phase === 'hesitate' && c.currentAction === CREATURE_ACTION.STEAL_FOOD;
+        const wasBegging = c.phase === 'beg';
+        if (this.world._relocateResourceToOutskirts) {
+          this.world._relocateResourceToOutskirts(r);
+        }
+        c.phase = 'eat_fed';
+        c.currentAction = null;
+        c.carryingKind = null;
+        c.fetchResId = null;
+        c.lonelyTimer = 0;
+        c.stateTimer = 2.4;
+        c.stamina = Math.min(100, c.stamina + 28);
+        c.happyTimer = 1.8;
+        c.feedbackType = 'pet';
+        c.feedbackTimer = 1.8;
+        c.scaleX = 1.16;
+        c.scaleY = 0.88;
+
+        this._addGrowth(c, 0.085);
+        this._shiftMood(c, wasStealHesitate ? 0.24 : wasBegging ? 0.25 : 0.2, true);
+        this._observeWeightNudge(c, CREATURE_ACTION.STEAL_FOOD, wasStealHesitate ? -12 : -6);
+        this._shiftWolfTrust(wasStealHesitate ? 5 : 2);
+
+        this.world.spawnHeart(c.x, c.y - c.renderH);
+        this.world.spawnSpark(c.x + 12, c.y - c.renderH + 8, '#ffe885');
+        this._emitAlignment(wasStealHesitate ? 5 : 4, wasStealHesitate ? 'teach_feed_steal' : 'feed_creature');
       }
-      c.phase = 'eat_fed';
+      return;
+    }
+
+    // 2. Play Fetch when a wood/stone toy lands on open ground near a receptive Wolf
+    const fetchRange = c.archetype === CREATURE_ARCHETYPE.TRICKSTER ? 330 : 270;
+    if (
+      (r.kind === 'wood' || r.kind === 'stone') &&
+      r.stage !== 'stump' &&
+      c.fetchCooldown <= 0 &&
+      c.mood >= 0.3 &&
+      dist <= fetchRange &&
+      (c.phase === 'wander' || c.phase === 'curious' || c.phase === 'beg')
+    ) {
+      c.phase = 'fetch_go';
+      c.fetchResId = r.id;
       c.currentAction = null;
+      c.actionDone = false;
       c.carryingKind = null;
-      c.stateTimer = 2.4;
-      c.stamina = Math.min(100, c.stamina + 28);
-      c.happyTimer = 1.6;
-      c.scaleX = 1.16;
-      c.scaleY = 0.88;
-
-      // Growing bigger from being well-fed + less likely to steal from village
-      this._addGrowth(c, 0.08);
-      this._shiftMood(c, 0.2, true);
-      this._observeWeightNudge(c, CREATURE_ACTION.STEAL_FOOD, -6);
-
-      this.world.spawnHeart(c.x, c.y - c.renderH);
-      this.world.spawnSpark(c.x + 12, c.y - c.renderH + 8, '#ffe885');
-      this._emitAlignment(4, 'feed_creature');
+      c.lonelyTimer = 0;
+      c.targetX = r.x;
+      c.targetY = r.y + 8;
+      c.stateTimer = 8.0;
+      c.happyTimer = 1.0;
+      c.feedbackType = 'fetch';
+      c.feedbackTimer = 1.8;
+      c.scaleX = 1.12;
+      c.scaleY = 0.9;
+      this.world.spawnSpark(c.x, c.y - c.renderH, '#ffe885');
     }
   }
 
@@ -379,7 +565,12 @@ export class CreatureAISystem {
       c.phase === 'afraid' ||
       c.phase === 'sleep' ||
       c.phase === 'eat_fed' ||
-      c.phase === 'extinguish'
+      c.phase === 'extinguish' ||
+      c.phase === 'hesitate' ||
+      c.phase === 'fetch_go' ||
+      c.phase === 'fetch_return' ||
+      c.phase === 'approach_miracle' ||
+      c.phase === 'mini_miracle'
     ) {
       return;
     }
@@ -413,6 +604,7 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c || !payload) return;
     if (c.phase === 'stunned' || c.phase === 'afraid') return;
+    c.lonelyTimer = 0;
     if (c.phase === 'sleep') {
       // Gentle ear twitch without forcibly waking a resting Wolf
       c.scaleX = 1.08;
@@ -423,6 +615,7 @@ export class CreatureAISystem {
     c.currentAction = null;
     c.actionDone = false;
     c.carryingKind = null;
+    c.fetchResId = null;
     c.targetX = payload.x;
     c.targetY = payload.y;
     c.stateTimer = 4.5;
@@ -439,9 +632,10 @@ export class CreatureAISystem {
     const dy = c.y - payload.y;
     const dist = Math.hypot(dx, dy);
 
-    // Build hidden mini-miracle affinity when watching the player cast nearby
-    if (dist <= 320 && c.miracleAffinity && c.miracleAffinity[payload.type] !== undefined) {
-      c.miracleAffinity[payload.type] = Math.min(100, c.miracleAffinity[payload.type] + 12);
+    // Build persisted mini-miracle affinity when watching the player cast nearby
+    if (dist <= 360 && c.miracleAffinity && c.miracleAffinity[payload.type] !== undefined) {
+      c.miracleAffinity[payload.type] = Math.min(100, c.miracleAffinity[payload.type] + 14);
+      this._saveMeta(c.growth, c.mood, c.miracleAffinity);
     }
 
     if (payload.type === 'fire' && dist <= 260) {
@@ -451,6 +645,7 @@ export class CreatureAISystem {
       c.currentAction = null;
       c.actionDone = false;
       c.carryingKind = null;
+      c.fetchResId = null;
       c.targetX = c.x + nx * 150;
       c.targetY = c.y + ny * 110;
       c.stateTimer = 2.4;
@@ -470,6 +665,7 @@ export class CreatureAISystem {
       c.currentAction = null;
       c.actionDone = false;
       c.carryingKind = null;
+      c.fetchResId = null;
       c.targetX = payload.x + (c.x < payload.x ? -42 : 42);
       c.targetY = payload.y + 12;
       c.stateTimer = 2.6;
@@ -517,8 +713,8 @@ export class CreatureAISystem {
     eventBus.emit('CREATURE_CONFUSED', this._confusedPayload);
   }
 
-  _applyLearning(c, action, baseDelta) {
-    const decay = Math.max(0, Math.min(1, c.lastActionTimer / MEMORY_WINDOW));
+  _applyLearning(c, action, baseDelta, forceFullDecay = false) {
+    const decay = forceFullDecay ? 1.0 : Math.max(0, Math.min(1, c.lastActionTimer / MEMORY_WINDOW));
     let delta = Math.round(baseDelta * decay);
     if (delta === 0) {
       delta = baseDelta > 0 ? 1 : -1;
@@ -527,6 +723,7 @@ export class CreatureAISystem {
     const nextWeight = Math.max(MIN_WEIGHT, Math.min(MAX_WEIGHT, c.weights[action] + delta));
     c.weights[action] = nextWeight;
     this._saveWeights(c.weights);
+    this._recomputeArchetype(c);
 
     c.learnSign = delta > 0 ? '+' : '-';
     c.learnSignTimer = 1.6;
@@ -542,25 +739,40 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c) return;
 
+    c.lonelyTimer = 0;
+    const wasHesitating = c.phase === 'hesitate' && c.currentAction;
+    const wasBegging = c.phase === 'beg';
     const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
-    const rememberedAction = hasMemory ? c.lastAction : null;
+    const rememberedAction = wasHesitating ? c.currentAction : hasMemory ? c.lastAction : null;
 
-    if (hasMemory) {
-      this._applyLearning(c, rememberedAction, BASE_REWARD);
+    if (rememberedAction) {
+      this._applyLearning(c, rememberedAction, BASE_REWARD, Boolean(wasHesitating));
       if (c.phase !== 'stunned') {
         c.feedbackType = 'pet';
         c.feedbackTimer = 1.6;
       }
+    } else if (wasBegging) {
+      c.feedbackType = 'pet';
+      c.feedbackTimer = 1.8;
     } else if (c.phase !== 'stunned' && c.phase !== 'sleep') {
       this._emitConfused(c);
     }
 
     if (c.phase !== 'stunned') {
-      c.happyTimer = 1.5;
+      c.happyTimer = 1.8;
       c.scaleX = 1.14;
       c.scaleY = 0.88;
       this._addGrowth(c, 0.014);
-      this._shiftMood(c, 0.16, true);
+      this._shiftMood(c, wasBegging ? 0.22 : 0.16, true);
+    }
+
+    // Petting during Hesitate gives green light to commit the impulse immediately!
+    if (wasHesitating) {
+      c.phase = 'perform';
+      c.stateTimer = 2.4;
+      c.actionDone = false;
+    } else if (wasBegging) {
+      this._enterWander(c);
     }
 
     this.world.spawnHeart(c.x - 10, c.y - c.renderH + 4);
@@ -580,12 +792,16 @@ export class CreatureAISystem {
     const c = gameState.creature;
     if (!c) return;
 
+    c.lonelyTimer = 0;
     const wasSleeping = c.phase === 'sleep';
+    const wasHesitatingEvil = c.phase === 'hesitate' && this._isEvilAction(c.currentAction);
     const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
-    const rememberedAction = hasMemory ? c.lastAction : null;
+    const rememberedAction = wasHesitatingEvil ? c.currentAction : hasMemory ? c.lastAction : null;
 
-    if (hasMemory) {
-      this._applyLearning(c, rememberedAction, BASE_PUNISH);
+    if (rememberedAction) {
+      // Early discipline during the Teaching Moment hits harder and cancels the misdeed!
+      const punish = wasHesitatingEvil ? Math.round(BASE_PUNISH * 1.15) : BASE_PUNISH;
+      this._applyLearning(c, rememberedAction, punish, Boolean(wasHesitatingEvil));
     } else {
       this._emitConfused(c);
     }
@@ -595,7 +811,8 @@ export class CreatureAISystem {
     c.actionDone = false;
     c.stunTimer = 1.9;
     c.carryingKind = null;
-    c.feedbackType = hasMemory ? 'slap' : 'confused';
+    c.fetchResId = null;
+    c.feedbackType = rememberedAction ? 'slap' : 'confused';
     c.feedbackTimer = 1.8;
     c.scaleX = 0.84;
     c.scaleY = 1.16;
@@ -604,7 +821,7 @@ export class CreatureAISystem {
     if (payload && payload.vx) {
       const dir = payload.vx >= 0 ? 1 : -1;
       const nx = c.x + dir * 18;
-      if (this.world.isPointOnIsland(nx, c.y)) {
+      if (this.world.isPointOnIsland(nx, c.y) && !this.world.isPointInWesternWater(nx, c.y)) {
         c.x = nx;
       }
     }
@@ -613,7 +830,10 @@ export class CreatureAISystem {
     this.world.spawnStar(c.x + 12, c.y - c.renderH + 4);
     this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
 
-    if (!wasSleeping && this._isEvilAction(rememberedAction)) {
+    if (wasHesitatingEvil) {
+      this._shiftWolfTrust(3);
+      this._emitAlignment(4, 'slap_prevent_mischief');
+    } else if (!wasSleeping && this._isEvilAction(rememberedAction)) {
       this._emitAlignment(3, 'slap_evil_discipline');
     } else {
       this._emitAlignment(-10, wasSleeping ? 'slap_sleeping' : 'slap_cruel');
@@ -629,6 +849,7 @@ export class CreatureAISystem {
     const cw = this._contextWeights;
     const village = gameState.village;
     const alignment = gameState.belief.alignment;
+    const arch = c.archetype || CREATURE_ARCHETYPE.NEUTRAL;
     const hasVillagers = village.villagers.length > 0;
     const hasUnfinished = Boolean(this.world.findUnfinishedBuilding());
 
@@ -640,22 +861,29 @@ export class CreatureAISystem {
       if (key === CREATURE_ACTION.HELP_GATHER) {
         if (village.wood < 12 || village.food < 14) mult = 1.22;
         else if (village.food >= 45 && village.wood >= 24 && !hasUnfinished) mult = 0.62;
+        if (arch === CREATURE_ARCHETYPE.GUARDIAN) mult *= 1.18;
       } else if (key === CREATURE_ACTION.HELP_BUILD) {
         if (!hasUnfinished) mult = 0.0;
-        else if (alignment >= 10) mult = 1.25;
+        else {
+          if (alignment >= 10) mult = 1.25;
+          if (arch === CREATURE_ARCHETYPE.GUARDIAN) mult *= 1.32;
+        }
       } else if (key === CREATURE_ACTION.ENTERTAIN) {
         if (!hasVillagers) mult = 0.15;
         else if (village.food >= 45) mult = alignment >= 20 ? 1.45 : 1.25;
         else if (alignment >= 20) mult = 1.3;
+        if (arch === CREATURE_ARCHETYPE.TRICKSTER) mult *= 1.3;
       } else if (key === CREATURE_ACTION.STEAL_FOOD) {
         const seasonName = gameState.season ? gameState.season.name : 'spring';
         if (seasonName === 'winter' && village.food < 20) mult = 1.28;
         else if (seasonName === 'autumn' && village.food >= 60) mult = 1.35;
         else if (village.food <= 5) mult = 0.2;
         else if (village.food >= 70) mult = 1.3;
+        if (arch === CREATURE_ARCHETYPE.TYRANT) mult *= 1.15;
       } else if (key === CREATURE_ACTION.SCARE_VILLAGER) {
         if (!hasVillagers) mult = 0.15;
         else if (alignment <= -20) mult = 1.45;
+        if (arch === CREATURE_ARCHETYPE.TYRANT) mult *= 1.32;
       }
 
       const val = mult <= 0 ? 0 : Math.max(1, w[key] * mult);
@@ -727,8 +955,33 @@ export class CreatureAISystem {
     return null;
   }
 
+  _findDriestFarm() {
+    const farms = gameState.world.farms;
+    if (!farms || farms.length === 0) return null;
+    let best = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      const score = (f.wateredTimer > 0 ? 1.5 : 0) + (f.growth || 0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  _hasActiveZone(type) {
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      if (zones[i].active && zones[i].type === type) return true;
+    }
+    return false;
+  }
+
   _tryStartExtinguish(c) {
-    if (gameState.belief.alignment < 15) return false;
+    const minAlign = c.archetype === CREATURE_ARCHETYPE.GUARDIAN ? 5 : 15;
+    if (gameState.belief.alignment < minAlign) return false;
     const burning = this._findBurningTree(c);
     if (!burning) return false;
     c.phase = 'extinguish';
@@ -744,50 +997,251 @@ export class CreatureAISystem {
     return true;
   }
 
-  _tryStartMiniMiracle(c) {
-    if (!this._miracleSystem || c.stamina < 45 || c.miniMiracleCooldown > 0) return false;
+  /**
+   * Context-Smart Mini-Miracle planner (zero GC: writes directly into outPlan).
+   * Inspects live island conditions (fires, winter cold, low food, tired/fleeing villagers,
+   * dry farms, or Tyrant intimidation) and selects the exact spell + world coordinates.
+   */
+  _selectSmartMiniMiracle(c, outPlan) {
     const aff = c.miracleAffinity;
     if (!aff) return false;
 
+    const arch = c.archetype || CREATURE_ARCHETYPE.NEUTRAL;
+    const align = gameState.belief.alignment || 0;
+    const season = gameState.season;
+    const seasonName = season ? season.name : 'spring';
+    const rainMin = arch === CREATURE_ARCHETYPE.GUARDIAN ? 22 : 34;
+    const healMin = arch === CREATURE_ARCHETYPE.GUARDIAN ? 22 : 34;
+    const foodMin = arch === CREATURE_ARCHETYPE.TRICKSTER ? 22 : 34;
+    const fireMin = arch === CREATURE_ARCHETYPE.TYRANT ? 22 : 36;
+
+    // 1. Emergency Rain over a burning tree
+    const burning = this._findBurningTree(c);
+    if (burning && aff.rain >= rainMin) {
+      outPlan.type = 'rain';
+      outPlan.x = burning.x;
+      outPlan.y = burning.y;
+      return true;
+    }
+
+    // 2. Smart Winter Campfire Rescue on open ground near Shrine (even Good/Trickster Wolf!)
+    if (seasonName === 'winter' && aff.fire >= 22 && !this._hasActiveZone('campfire')) {
+      const shrine = this.world.findBuildingByType('shrine');
+      const sx = shrine ? shrine.x : gameState.world.island.cx;
+      const sy = shrine ? shrine.y : gameState.world.island.cy;
+      const ox0 = sx + 78;
+      const oy0 = sy + 52;
+      const ox1 = sx - 82;
+      const oy1 = sy + 56;
+      const ox2 = sx + 10;
+      const oy2 = sy + 92;
+      const isOpen = this._miracleSystem && this._miracleSystem._isOpenGround;
+      if (!isOpen || this._miracleSystem._isOpenGround(ox0, oy0)) {
+        outPlan.type = 'fire';
+        outPlan.x = ox0;
+        outPlan.y = oy0;
+        return true;
+      }
+      if (this._miracleSystem._isOpenGround(ox1, oy1)) {
+        outPlan.type = 'fire';
+        outPlan.x = ox1;
+        outPlan.y = oy1;
+        return true;
+      }
+      if (this._miracleSystem._isOpenGround(ox2, oy2)) {
+        outPlan.type = 'fire';
+        outPlan.x = ox2;
+        outPlan.y = oy2;
+        return true;
+      }
+    }
+
+    // Scan villager needs once (zero allocations)
+    const villagers = gameState.village.villagers;
+    let hungryCount = 0;
+    let tiredCount = 0;
+    let fleeingCount = 0;
+    let tiredSumX = 0;
+    let tiredSumY = 0;
+    for (let i = 0; i < villagers.length; i++) {
+      const v = villagers[i];
+      if (v.hunger >= 62) hungryCount++;
+      if (v.energy < 36 || v.state === 'Flee') {
+        tiredCount++;
+        tiredSumX += v.x;
+        tiredSumY += v.y;
+        if (v.state === 'Flee') fleeingCount++;
+      }
+    }
+
+    // 3. Low village food or hungry villagers -> Food Mini-Miracle at the Granary
+    if ((gameState.village.food < 22 || hungryCount >= 2) && aff.food >= foodMin) {
+      const granary = this.world.findBuildingByType('granary');
+      outPlan.type = 'food';
+      outPlan.x = granary ? granary.x + 28 : gameState.world.island.cx;
+      outPlan.y = granary ? granary.y + 26 : gameState.world.island.cy;
+      return true;
+    }
+
+    // 4. Exhausted / fleeing villagers -> Heal Mini-Miracle at villager cluster
+    if ((tiredCount >= 2 || fleeingCount >= 1) && aff.heal >= healMin) {
+      outPlan.type = 'heal';
+      outPlan.x = tiredSumX / tiredCount;
+      outPlan.y = tiredSumY / tiredCount;
+      return true;
+    }
+
+    // 5. Summer drought or dry farm plots -> Rain Mini-Miracle over driest farm
+    const driestFarm = this._findDriestFarm();
+    const isDrySeason = season && season.moisture < 0.48;
+    const farmNeedsWater = driestFarm && driestFarm.wateredTimer <= 0 && driestFarm.growth < 0.78;
+    if ((isDrySeason || farmNeedsWater) && driestFarm && aff.rain >= rainMin) {
+      outPlan.type = 'rain';
+      outPlan.x = driestFarm.x;
+      outPlan.y = driestFarm.y;
+      return true;
+    }
+
+    // 6. Tyrant / Evil intimidation Fire outside winter (generates Fear Belief!)
+    if ((arch === CREATURE_ARCHETYPE.TYRANT || align <= -15) && seasonName !== 'winter' && aff.fire >= fireMin) {
+      const targetV = this._findRandomVillager();
+      outPlan.type = 'fire';
+      outPlan.x = targetV ? targetV.x + (c.x < targetV.x ? -68 : 68) : c.x;
+      outPlan.y = targetV ? targetV.y + 12 : c.y;
+      if (!this.world.isPointOnIsland(outPlan.x, outPlan.y)) {
+        outPlan.x = gameState.world.island.cx + 80;
+        outPlan.y = gameState.world.island.cy;
+      }
+      return true;
+    }
+
+    // 7. Ambient mastery cast when highly trained (>= 52)
+    if (Math.random() > 0.35) return false;
     let bestType = null;
-    let bestVal = 44;
+    let bestVal = 50;
     if (aff.rain > bestVal) { bestVal = aff.rain; bestType = 'rain'; }
     if (aff.heal > bestVal) { bestVal = aff.heal; bestType = 'heal'; }
     if (aff.food > bestVal) { bestVal = aff.food; bestType = 'food'; }
-    if (aff.fire > bestVal && gameState.belief.alignment <= -15) { bestVal = aff.fire; bestType = 'fire'; }
-    if (!bestType || Math.random() > 0.25) return false;
+    if (!bestType) return false;
 
-    c.phase = 'mini_miracle';
-    c.miniMiracleType = bestType;
-    c.actionDone = false;
-    c.currentAction = null;
-    c.stateTimer = 1.65;
-    c.feedbackType = bestType === 'fire' ? 'scare_villager' : 'curious';
-    c.feedbackTimer = 1.8;
+    outPlan.type = bestType;
+    if (bestType === 'rain' && driestFarm) {
+      outPlan.x = driestFarm.x;
+      outPlan.y = driestFarm.y;
+    } else if (bestType === 'food') {
+      const granary = this.world.findBuildingByType('granary');
+      outPlan.x = granary ? granary.x + 28 : c.x;
+      outPlan.y = granary ? granary.y + 26 : c.y;
+    } else {
+      const shrine = this.world.findBuildingByType('shrine');
+      outPlan.x = shrine ? shrine.x : c.x;
+      outPlan.y = shrine ? shrine.y + 38 : c.y;
+    }
     return true;
   }
 
+  _tryStartMiniMiracle(c) {
+    if (!this._miracleSystem || c.stamina < 40 || c.miniMiracleCooldown > 0) return false;
+    if (!this._selectSmartMiniMiracle(c, this._miraclePlan)) return false;
+
+    c.miniMiracleType = this._miraclePlan.type;
+    c.targetX = this._miraclePlan.x;
+    c.targetY = this._miraclePlan.y;
+    c.actionDone = false;
+    c.currentAction = null;
+    c.carryingKind = null;
+    c.fetchResId = null;
+    c.feedbackType = 'mini_miracle';
+    c.feedbackTimer = 3.2;
+
+    if (Math.hypot(c.targetX - c.x, c.targetY - c.y) <= 72) {
+      c.phase = 'mini_miracle';
+      c.stateTimer = 1.65;
+    } else {
+      c.phase = 'approach_miracle';
+      c.stateTimer = 9.0;
+    }
+    return true;
+  }
+
+  _setCozyRestTarget(c) {
+    // 1. Prefer an active Winter Campfire when cold
+    const zones = gameState.miracle.zones;
+    for (let i = 0; i < zones.length; i++) {
+      const z = zones[i];
+      if (z.active && z.type === 'campfire') {
+        c.targetX = z.x + 42;
+        c.targetY = z.y + 14;
+        return;
+      }
+    }
+    // 2. Else curl up beside the Golden Wolf Wonder Statue or central Shrine
+    const wonder = this.world.findBuildingByType('wonder');
+    if (wonder && wonder.built) {
+      c.targetX = wonder.x + 46;
+      c.targetY = wonder.y + 24;
+      return;
+    }
+    const shrine = this.world.findBuildingByType('shrine');
+    if (shrine) {
+      c.targetX = shrine.x + 56;
+      c.targetY = shrine.y + 34;
+      return;
+    }
+    c.targetX = c.x;
+    c.targetY = c.y;
+  }
+
   _beginNextDecision(c) {
-    // Good Wolf rushes to extinguish burning summer trees autonomously
+    this._recomputeArchetype(c);
+
+    // Good/Guardian Wolf rushes to extinguish burning summer trees autonomously
     if (this._tryStartExtinguish(c)) {
       return;
     }
 
-    // Trained Wolf occasionally casts a learned Mini-Miracle
+    // Trained Wolf reads island needs and walks to cast a Context-Smart Mini-Miracle
     if (this._tryStartMiniMiracle(c)) {
       return;
     }
 
-    // Nap when tired (uses Row 5 cols 4..7 sleeping sprite!) — sad Wolves rest a bit sooner
+    // Walk home to a cozy spot (Campfire / Wonder / Shrine) BEFORE curling up to sleep!
     const sleepThreshold = c.mood < 0.28 ? 38 : 24;
     if (c.stamina <= sleepThreshold) {
-      const shrine = this.world.findBuildingByType('shrine');
-      c.phase = 'sleep';
+      this._setCozyRestTarget(c);
+      c.phase = 'approach_sleep';
       c.currentAction = null;
       c.carryingKind = null;
-      c.targetX = shrine ? shrine.x + 56 : c.x;
-      c.targetY = shrine ? shrine.y + 34 : c.y;
-      c.stateTimer = c.mood < 0.28 ? 7.5 : 6.5;
+      c.fetchResId = null;
+      c.stateTimer = 9.0;
+      return;
+    }
+
+    // Lonely or sad Wolf trots toward the plaza/God Hand and begs gently for attention
+    if ((c.mood < 0.42 || c.lonelyTimer >= 55) && Math.random() < 0.48) {
+      const hand = gameState.godHand;
+      const shrine = this.world.findBuildingByType('shrine');
+      if (
+        hand.visible &&
+        this.world.isPointOnIsland(hand.x, hand.y) &&
+        !this.world.isPointInWesternWater(hand.x, hand.y)
+      ) {
+        c.targetX = hand.x + (c.x < hand.x ? -48 : 48);
+        c.targetY = hand.y + 18;
+      } else if (shrine) {
+        c.targetX = shrine.x + 12;
+        c.targetY = shrine.y + 54;
+      } else {
+        c.targetX = gameState.world.island.cx;
+        c.targetY = gameState.world.island.cy + 36;
+      }
+      c.phase = 'beg';
+      c.currentAction = null;
+      c.carryingKind = null;
+      c.fetchResId = null;
+      c.stateTimer = 6.5;
+      c.feedbackType = 'beg';
+      c.feedbackTimer = 4.0;
       return;
     }
 
@@ -803,6 +1257,7 @@ export class CreatureAISystem {
     c.lastActionTimer = MEMORY_WINDOW;
     c.actionDone = false;
     c.carryingKind = null;
+    c.fetchResId = null;
 
     if (action === CREATURE_ACTION.HELP_GATHER) {
       const res = this._findGatherTarget(c);
@@ -857,12 +1312,20 @@ export class CreatureAISystem {
 
   _enterWander(c) {
     const { cx, cy, rx, ry } = gameState.world.island;
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 0.25 + Math.random() * 0.5;
+    for (let tries = 0; tries < 8; tries++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 0.22 + Math.random() * 0.48;
+      const wx = cx + Math.cos(angle) * rx * dist;
+      const wy = cy + Math.sin(angle) * ry * dist;
+      if (!this.world.isPointInWesternWater || !this.world.isPointInWesternWater(wx, wy)) {
+        c.targetX = wx;
+        c.targetY = wy;
+        break;
+      }
+    }
     c.phase = 'wander';
     c.currentAction = null;
-    c.targetX = cx + Math.cos(angle) * rx * dist;
-    c.targetY = cy + Math.sin(angle) * ry * dist;
+    c.fetchResId = null;
     c.stateTimer = 2.6 + Math.random() * 1.8;
   }
 
@@ -882,29 +1345,81 @@ export class CreatureAISystem {
   }
 
   _moveToward(c, tx, ty, dt, speed) {
-    const dx = tx - c.x;
-    const dy = ty - c.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist <= 22) return true;
+    if (Math.hypot(tx - c.x, ty - c.y) <= 22) return true;
 
-    // Larger wolves stride slightly heavier yet steady; mood gently nudges pace
+    // Route smoothly across the wooden bridge when crossing the western stream (zero GC)
+    const pt = this.world.resolveWalkTarget
+      ? this.world.resolveWalkTarget(c.x, c.y, tx, ty, this._steerPt)
+      : ((this._steerPt.x = tx), (this._steerPt.y = ty), this._steerPt);
+
+    const dx = pt.x - c.x;
+    const dy = pt.y - c.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.5) return true;
+
+    // Larger wolves stride slightly heavier yet steady; mood & archetype gently shape gait
     const moodSpeed = c.mood < 0.28 ? 0.84 : c.mood > 0.78 ? 1.08 : 1.0;
-    const sizeSpeed = speed * (1.08 - (c.growth - MIN_GROWTH) * 0.16) * moodSpeed;
+    const archSpeed =
+      c.archetype === CREATURE_ARCHETYPE.TRICKSTER
+        ? 1.1
+        : c.archetype === CREATURE_ARCHETYPE.TYRANT
+          ? 0.94
+          : c.archetype === CREATURE_ARCHETYPE.GUARDIAN
+            ? 1.02
+            : 1.0;
+    const sizeFactor = Math.max(0.76, 1.08 - (c.growth - MIN_GROWTH) * 0.14);
+    const sizeSpeed = speed * sizeFactor * moodSpeed * archSpeed;
+    const step = sizeSpeed * dt;
     const nx = dx / dist;
     const ny = dy / dist;
-    const nextX = c.x + nx * sizeSpeed * dt;
-    const nextY = c.y + ny * sizeSpeed * dt;
+    const nextX = c.x + nx * step;
+    const nextY = c.y + ny * step;
 
-    if (this.world.isPointOnIsland(nextX, nextY)) {
+    const inWestWater = this.world.isPointInWesternWater && this.world.isPointInWesternWater(nextX, nextY);
+    if (this.world.isPointOnIsland(nextX, nextY) && !inWestWater) {
       c.x = nextX;
       c.y = nextY;
+    } else if (inWestWater) {
+      // Slide cleanly along dry bank toward the wooden bridge at (415, 520)
+      const bdx = 415 - c.x;
+      const bdy = 520 - c.y;
+      const blen = Math.hypot(bdx, bdy) || 1;
+      const bx = c.x + (bdx / blen) * step;
+      const by = c.y + (bdy / blen) * step;
+      if (this.world.isPointOnIsland(bx, by) && !this.world.isPointInWesternWater(bx, by)) {
+        c.x = bx;
+        c.y = by;
+      } else {
+        const t1x = c.x - ny * step;
+        const t1y = c.y + nx * step;
+        const t2x = c.x + ny * step;
+        const t2y = c.y - nx * step;
+        const ok1 = this.world.isPointOnIsland(t1x, t1y) && !this.world.isPointInWesternWater(t1x, t1y);
+        const ok2 = this.world.isPointOnIsland(t2x, t2y) && !this.world.isPointInWesternWater(t2x, t2y);
+        if (ok1 && (!ok2 || Math.hypot(t1x - 415, t1y - 520) <= Math.hypot(t2x - 415, t2y - 520))) {
+          c.x = t1x;
+          c.y = t1y;
+        } else if (ok2) {
+          c.x = t2x;
+          c.y = t2y;
+        }
+      }
     } else {
       const { cx, cy } = gameState.world.island;
       const ix = cx - c.x;
       const iy = cy - c.y;
       const ilen = Math.hypot(ix, iy) || 1;
-      c.x += (ix / ilen) * sizeSpeed * dt;
-      c.y += (iy / ilen) * sizeSpeed * dt;
+      c.x += (ix / ilen) * step;
+      c.y += (iy / ilen) * step;
+    }
+
+    // Giant Adult/Titan wolves kick up subtle paw dust puffs as they stride across the island
+    if (c.growth >= ADULT_GROWTH_THRESHOLD) {
+      c.stepDustTimer = (c.stepDustTimer || 0) - dt;
+      if (c.stepDustTimer <= 0) {
+        c.stepDustTimer = c.growth >= TITAN_GROWTH_THRESHOLD ? 0.36 : 0.54;
+        this.world.spawnDust(c.x, c.y + 2, c.growth >= TITAN_GROWTH_THRESHOLD ? 3 : 2, '#d8cfb0');
+      }
     }
 
     // Direction hysteresis (ported from Bw2pixel-RPG/js/snow_wolf_animator.js)
@@ -949,7 +1464,13 @@ export class CreatureAISystem {
       c.mood = Math.min(0.55, c.mood + dt * 0.0025);
     }
 
+    // Track neglect time so the Wolf occasionally asks the God Hand for attention
+    if (c.phase !== 'sleep' && c.phase !== 'eat_fed' && c.phase !== 'fetch_go' && c.phase !== 'fetch_return') {
+      c.lonelyTimer = Math.min(120, (c.lonelyTimer || 0) + dt);
+    }
+
     if (c.happyTimer > 0) c.happyTimer = Math.max(0, c.happyTimer - dt);
+    if (c.fetchCooldown > 0) c.fetchCooldown = Math.max(0, c.fetchCooldown - dt);
     if (c.miniMiracleCooldown > 0) c.miniMiracleCooldown = Math.max(0, c.miniMiracleCooldown - dt);
     if (c.feedbackTimer > 0) {
       c.feedbackTimer = Math.max(0, c.feedbackTimer - dt);
@@ -967,8 +1488,8 @@ export class CreatureAISystem {
       c.stamina = Math.max(0, c.stamina - dt * 1.15);
     }
 
-    // Decay lastAction memory (keeps memory alive for 10s after action)
-    if (c.lastActionTimer > 0 && c.phase !== 'perform') {
+    // Decay lastAction memory (kept fresh while hesitating or performing)
+    if (c.lastActionTimer > 0 && c.phase !== 'perform' && c.phase !== 'hesitate') {
       c.lastActionTimer -= dt;
       if (c.lastActionTimer <= 0) {
         c.lastActionTimer = 0;
@@ -988,10 +1509,153 @@ export class CreatureAISystem {
 
     c.stateTimer -= dt;
 
+    // Walk home to cozy rest spot (Campfire / Wonder / Shrine) before curling up
+    if (c.phase === 'approach_sleep') {
+      const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.78);
+      this._setWalkAnim(c, dt, 6.2, arrived);
+      if (arrived || c.stateTimer <= 0) {
+        c.phase = 'sleep';
+        c.stateTimer = c.mood < 0.28 ? 7.5 : 6.5;
+      }
+      return;
+    }
+
     // Sleep state (Row 5, cols 4..7)
     if (c.phase === 'sleep') {
       this._setAnim(c, 5, 4, dt, 3.2);
       if (c.stamina >= 90 || c.stateTimer <= 0) {
+        this._enterWander(c);
+      }
+      return;
+    }
+
+    // Teaching Moment (`hesitate`): Wolf pauses 2.6s before naughty acts so player can Slap / Feed / Pet!
+    if (c.phase === 'hesitate') {
+      const hand = gameState.godHand;
+      if (hand.visible) {
+        c.facingSign = hand.x >= c.x ? 1 : -1;
+      }
+      this._setWonderAnim(c, dt, 3.6);
+      c.feedbackType = 'hesitate';
+      c.feedbackTimer = 0.25;
+      if (c.stateTimer <= 0) {
+        c.phase = 'perform';
+        c.stateTimer = 2.6;
+        c.actionDone = false;
+        c.feedbackType = null;
+        c.lastAction = c.currentAction;
+        c.lastActionTimer = MEMORY_WINDOW;
+      }
+      return;
+    }
+
+    // Play Fetch — Phase 1: Sprint excitedly to thrown wood/stone toy
+    if (c.phase === 'fetch_go') {
+      const res = this._findResourceById(c.fetchResId);
+      if (!res || res.grabbed || res.inWater || res.burning) {
+        c.fetchResId = null;
+        this._enterWander(c);
+        return;
+      }
+      c.targetX = res.x;
+      c.targetY = res.y + 8;
+      const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.24);
+      this._setWalkAnim(c, dt, 9.5, false);
+      if (arrived) {
+        c.carryingKind = res.kind;
+        c.phase = 'fetch_return';
+        const hand = gameState.godHand;
+        const shrine = this.world.findBuildingByType('shrine');
+        if (
+          hand.visible &&
+          this.world.isPointOnIsland(hand.x, hand.y) &&
+          !this.world.isPointInWesternWater(hand.x, hand.y)
+        ) {
+          c.targetX = hand.x;
+          c.targetY = hand.y + 18;
+        } else if (shrine) {
+          c.targetX = shrine.x + 16;
+          c.targetY = shrine.y + 44;
+        } else {
+          c.targetX = gameState.world.island.cx;
+          c.targetY = gameState.world.island.cy + 28;
+        }
+        c.stateTimer = 9.0;
+        this.world.spawnDust(c.x, c.y, 4, '#ffe082');
+      } else if (c.stateTimer <= 0) {
+        c.fetchResId = null;
+        this._enterWander(c);
+      }
+      return;
+    }
+
+    // Play Fetch — Phase 2: Carry toy back and drop playfully near God Hand / Plaza
+    if (c.phase === 'fetch_return') {
+      const res = this._findResourceById(c.fetchResId);
+      if (!res || res.grabbed || res.inWater) {
+        c.carryingKind = null;
+        c.fetchResId = null;
+        this._enterWander(c);
+        return;
+      }
+      const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.12);
+      this._setWalkAnim(c, dt, 8.8, false);
+      if (arrived || c.stateTimer <= 0) {
+        const carried = c.carryingKind || 'wood';
+        const dropX = c.x + (c.facingSign || 1) * 18;
+        const dropY = c.y + 4;
+        if (this.world.isPointOnIsland(dropX, dropY) && !this.world.isPointInWesternWater(dropX, dropY)) {
+          res.x = dropX;
+          res.y = dropY;
+        } else {
+          res.x = c.x;
+          res.y = c.y;
+        }
+        res.vx = (c.facingSign || 1) * 18;
+        res.vy = 0;
+        res.vz = 115;
+        res.z = 2;
+        c.carryingKind = null;
+        c.fetchResId = null;
+        c.fetchCooldown = c.archetype === CREATURE_ARCHETYPE.TRICKSTER ? 3.0 : 4.5;
+        c.lastAction = CREATURE_ACTION.ENTERTAIN;
+        c.lastActionTimer = MEMORY_WINDOW;
+        c.happyTimer = 2.0;
+        c.lonelyTimer = 0;
+        c.scaleX = 1.18;
+        c.scaleY = 0.85;
+        c.feedbackType = 'pet';
+        c.feedbackTimer = 1.8;
+        this._shiftMood(c, 0.14, true);
+        this._addGrowth(c, 0.012);
+        this._shiftWolfTrust(3);
+        this._emitAlignment(3, 'wolf_play_fetch');
+        this.world.spawnHeart(c.x, c.y - c.renderH);
+        this.world.spawnSpark(c.x + 10, c.y - c.renderH + 6, '#ffe885');
+        this._fetchPayload.x = c.x;
+        this._fetchPayload.y = c.y;
+        this._fetchPayload.kind = carried;
+        eventBus.emit('CREATURE_FETCH_RETURN', this._fetchPayload);
+        this._enterWander(c);
+      }
+      return;
+    }
+
+    // Beg for Attention when sad or neglected
+    if (c.phase === 'beg') {
+      const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.88);
+      if (arrived) {
+        const hand = gameState.godHand;
+        if (hand.visible) c.facingSign = hand.x >= c.x ? 1 : -1;
+        this._setWonderAnim(c, dt, 3.2);
+        c.feedbackType = 'beg';
+        c.feedbackTimer = 0.25;
+      } else {
+        this._setWalkAnim(c, dt, 7.2, false);
+      }
+      if (c.stateTimer <= 0) {
+        c.lonelyTimer = 20;
+        c.feedbackType = null;
         this._enterWander(c);
       }
       return;
@@ -1006,7 +1670,22 @@ export class CreatureAISystem {
       return;
     }
 
-    // Learned autonomous Mini-Miracle cast (Row 2 swirl for Good, Row 4 roar for Fire)
+    // Context-Smart Mini-Miracle — Phase 1: Sprint to exact location needing intervention
+    if (c.phase === 'approach_miracle') {
+      const distToSpot = Math.hypot(c.targetX - c.x, c.targetY - c.y);
+      const arrived = distToSpot <= 58 || this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.12);
+      this._setWalkAnim(c, dt, 9.2, false);
+      c.feedbackType = 'mini_miracle';
+      c.feedbackTimer = 0.3;
+      if (arrived || c.stateTimer <= 0) {
+        c.phase = 'mini_miracle';
+        c.stateTimer = 1.65;
+        c.actionDone = false;
+      }
+      return;
+    }
+
+    // Context-Smart Mini-Miracle — Phase 2: Channel & cast growth-scaled spell
     if (c.phase === 'mini_miracle') {
       const mType = c.miniMiracleType || 'rain';
       if (mType === 'fire') {
@@ -1014,23 +1693,31 @@ export class CreatureAISystem {
       } else {
         this._setAnim(c, 2, 0, dt, 8.0);
       }
+      c.feedbackType = 'mini_miracle';
+      c.feedbackTimer = 0.3;
       if (!c.actionDone && c.stateTimer < 0.85) {
         c.actionDone = true;
         c.miniMiracleCooldown = BALANCE_CONFIG.WOLF_MINI_MIRACLE_CD;
+        const castScale = Math.min(0.9, BALANCE_CONFIG.WOLF_MINI_SCALE * (0.78 + c.growth * 0.32));
+        let outcome = mType;
         if (this._miracleSystem && this._miracleSystem.castMiniMiracle) {
-          let tx = c.x;
-          let ty = c.y;
-          if (mType === 'rain' && gameState.world.farms && gameState.world.farms.length > 0) {
-            tx = gameState.world.farms[0].x;
-            ty = gameState.world.farms[0].y;
-          }
-          this._miracleSystem.castMiniMiracle(mType, tx, ty);
+          outcome = this._miracleSystem.castMiniMiracle(mType, c.targetX, c.targetY, castScale) || mType;
         }
+        this._shiftWolfTrust(outcome === 'fire' ? -10 : 8);
         c.stamina = Math.max(0, c.stamina - 14);
+        this._addGrowth(c, 0.024);
         this.world.spawnSpark(c.x, c.y - c.renderH, '#ffe885');
+        this._miniMiraclePayload.type = mType;
+        this._miniMiraclePayload.outcome = outcome;
+        this._miniMiraclePayload.x = c.targetX;
+        this._miniMiraclePayload.y = c.targetY;
+        this._miniMiraclePayload.archetype = c.archetype;
+        this._miniMiraclePayload.growth = c.growth;
+        eventBus.emit('CREATURE_MINI_MIRACLE', this._miniMiraclePayload);
       }
       if (c.stateTimer <= 0) {
         c.miniMiracleType = null;
+        c.feedbackType = null;
         this._enterWander(c);
       }
       return;
@@ -1079,9 +1766,10 @@ export class CreatureAISystem {
           this.world.spawnDust(burning.x, burning.y - 10, 6, '#e0f7fa');
           this._boostNearbyVillagerFaith(burning.x, burning.y, 180, 12);
           this._emitAlignment(5, 'wolf_extinguish_fire');
+          this._shiftWolfTrust(10);
           this._shiftMood(c, 0.08);
           c.happyTimer = 1.2;
-          this._addGrowth(c, 0.015);
+          this._addGrowth(c, 0.018);
           this._needPayload.villager = null;
           this._needPayload.amount = 6;
           eventBus.emit('villager:needMet', this._needPayload);
@@ -1100,7 +1788,7 @@ export class CreatureAISystem {
     if (c.phase === 'wander') {
       c.fireScanTimer -= dt;
       if (c.fireScanTimer <= 0) {
-        c.fireScanTimer = 1.5;
+        c.fireScanTimer = c.archetype === CREATURE_ARCHETYPE.GUARDIAN ? 1.0 : 1.5;
         if (this._tryStartExtinguish(c)) {
           return;
         }
@@ -1138,6 +1826,15 @@ export class CreatureAISystem {
           c.targetY = granary ? granary.y + 22 : gameState.world.island.cy;
           c.stateTimer = 10.0;
           this.world.spawnDust(c.x, c.y, 4, c.carryingKind === 'food' ? '#f4c542' : '#d4a373');
+        } else if (this._isEvilAction(c.currentAction)) {
+          // Teaching Moment: hesitate 2.6s (2.8s for Trickster) before stealing food or scaring!
+          c.phase = 'hesitate';
+          c.stateTimer = c.archetype === CREATURE_ARCHETYPE.TRICKSTER ? 2.8 : 2.6;
+          c.actionDone = false;
+          c.lastAction = c.currentAction;
+          c.lastActionTimer = MEMORY_WINDOW;
+          c.feedbackType = 'hesitate';
+          c.feedbackTimer = 2.9;
         } else {
           c.phase = 'perform';
           c.stateTimer = 2.6;
@@ -1157,7 +1854,15 @@ export class CreatureAISystem {
       if (arrived || c.stateTimer <= 0) {
         const carried = c.carryingKind || 'wood';
         c.carryingKind = null;
-        const carryScale = c.growth >= 1.2 ? 1.35 : 1.0;
+        // Larger mature Wolves naturally haul far more wood/food per trip
+        const carryScale =
+          c.growth >= TITAN_GROWTH_THRESHOLD
+            ? 1.65
+            : c.growth >= ADULT_GROWTH_THRESHOLD
+              ? 1.35
+              : c.growth >= EVOLVE_GROWTH_THRESHOLD
+                ? 1.15
+                : 1.0;
         if (carried === 'food') {
           gameState.village.food += Math.round(6 * carryScale);
         } else {
@@ -1165,11 +1870,12 @@ export class CreatureAISystem {
         }
         c.lastAction = CREATURE_ACTION.HELP_GATHER;
         c.lastActionTimer = MEMORY_WINDOW;
-        this._addGrowth(c, 0.012);
+        this._addGrowth(c, 0.015);
 
-        this.world.spawnSpark(c.x, c.y - 44, '#ffe885');
+        this.world.spawnSpark(c.x, c.y - Math.round(c.renderH * 0.65), '#ffe885');
         this.world.spawnDust(c.x, c.y, 5, '#e8dfb8');
-        this._boostNearbyVillagerFaith(c.x, c.y, 160, 10);
+        this._boostNearbyVillagerFaith(c.x, c.y, Math.round(160 * Math.max(1, c.growth * 0.85)), 10);
+        this._shiftWolfTrust(5);
         this._emitAlignment(5, 'wolf_help_gather');
         this._needPayload.villager = null;
         this._needPayload.amount = 5;
@@ -1187,7 +1893,8 @@ export class CreatureAISystem {
           c.actionDone = true;
           const site = this.world.findUnfinishedBuilding();
           if (site) {
-            const boost = Math.round(18 * c.growth);
+            const guardianBonus = c.archetype === CREATURE_ARCHETYPE.GUARDIAN ? 1.25 : 1.0;
+            const boost = Math.round(18 * c.growth * guardianBonus);
             site.progress = Math.min(site.maxProgress, site.progress + boost);
             this.world.spawnDust(site.x, site.y - 8, 6, '#ffe082');
             this.world.spawnSpark(site.x, site.y - 36, '#ffe885');
@@ -1196,22 +1903,26 @@ export class CreatureAISystem {
               this._buildCompletePayload.building = site;
               eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
             }
-            this._boostNearbyVillagerFaith(site.x, site.y, 170, 12);
+            this._boostNearbyVillagerFaith(site.x, site.y, 175, c.archetype === CREATURE_ARCHETYPE.GUARDIAN ? 15 : 12);
+            this._shiftWolfTrust(7);
             this._emitAlignment(6, 'wolf_help_build');
-            this._addGrowth(c, 0.015);
+            this._addGrowth(c, 0.018);
           }
         }
       } else if (c.currentAction === CREATURE_ACTION.ENTERTAIN) {
         this._setAnim(c, 2, 0, dt, 8.0);
         if (!c.actionDone && c.stateTimer < 1.6) {
           c.actionDone = true;
+          const isTrickster = c.archetype === CREATURE_ARCHETYPE.TRICKSTER;
           this.world.spawnHeart(c.x, c.y - c.renderH);
-          this.world.spawnSpark(c.x - 14, c.y - c.renderH + 8, '#ffe885');
-          this._boostNearbyVillagerFaith(c.x, c.y, 160, 12);
+          this.world.spawnSpark(c.x - 14, c.y - c.renderH + 8, isTrickster ? '#69f0ae' : '#ffe885');
+          this._boostNearbyVillagerFaith(c.x, c.y, 170, isTrickster ? 15 : 12, isTrickster ? 8 : 0);
+          this._shiftWolfTrust(6);
           this._emitAlignment(4, 'wolf_entertain');
           this._shiftMood(c, 0.05);
+          this._addGrowth(c, 0.012);
           this._needPayload.villager = null;
-          this._needPayload.amount = 4;
+          this._needPayload.amount = isTrickster ? 6 : 4;
           eventBus.emit('villager:needMet', this._needPayload);
         }
       } else if (c.currentAction === CREATURE_ACTION.STEAL_FOOD) {
@@ -1220,7 +1931,8 @@ export class CreatureAISystem {
           c.actionDone = true;
           gameState.village.food = Math.max(0, gameState.village.food - 10);
           this.world.spawnDust(c.x, c.y - 10, 5, '#f5a623');
-          this._addGrowth(c, 0.018);
+          this._addGrowth(c, 0.022);
+          this._shiftWolfTrust(-8);
           this._emitAlignment(-6, 'wolf_steal_food');
         }
       } else if (c.currentAction === CREATURE_ACTION.SCARE_VILLAGER) {
@@ -1232,6 +1944,13 @@ export class CreatureAISystem {
           this._scarePayload.y = c.y;
           this._scarePayload.radius = Math.round(135 * c.growth);
           eventBus.emit('CREATURE_SCARED_VILLAGER', this._scarePayload);
+          if (c.archetype === CREATURE_ARCHETYPE.TYRANT) {
+            this._needPayload.villager = null;
+            this._needPayload.amount = 5;
+            eventBus.emit('MIRACLE_FEAR_BELIEF', this._needPayload);
+          }
+          this._addGrowth(c, 0.012);
+          this._shiftWolfTrust(-12);
           this._emitAlignment(-7, 'wolf_scare_villager');
         }
       }
@@ -1244,18 +1963,27 @@ export class CreatureAISystem {
     }
   }
 
-  _boostNearbyVillagerFaith(x, y, radius, amount) {
+  _boostNearbyVillagerFaith(x, y, radius, amount, energyBonus = 0) {
     const villagers = gameState.village.villagers;
     for (let i = 0; i < villagers.length; i++) {
       const v = villagers[i];
       if (Math.hypot(v.x - x, v.y - y) <= radius) {
         v.faith = Math.min(100, v.faith + amount);
+        if (energyBonus > 0) {
+          v.energy = Math.min(100, v.energy + energyBonus);
+          v.celebrateTimer = Math.max(v.celebrateTimer || 0, 1.0);
+        }
       }
     }
   }
 
   _setWalkAnim(c, dt, fps, isIdlePose = false) {
-    const isUrgent = c.phase === 'afraid' || c.phase === 'extinguish' || c.phase === 'follow_call';
+    const isUrgent =
+      c.phase === 'afraid' ||
+      c.phase === 'extinguish' ||
+      c.phase === 'follow_call' ||
+      c.phase === 'fetch_go' ||
+      c.phase === 'approach_miracle';
     const isCub = c.wolfForm === 'fourLegged';
     const sign = c.facingSign < 0 ? -1 : 1;
 
@@ -1330,17 +2058,23 @@ export class CreatureAISystem {
    */
   renderCreature(ctx, c) {
     const alignment = gameState.belief.alignment;
+    const arch = c.archetype || CREATURE_ARCHETYPE.NEUTRAL;
     const isHovered = gameState.godHand.hoveredType === 'creature';
+    const t = gameState.time;
     const happyBounce =
       c.happyTimer > 0
-        ? Math.abs(Math.sin(gameState.time * 14)) * 5
-        : c.mood > 0.78
-          ? Math.abs(Math.sin(gameState.time * 7)) * 2.5
-          : 0;
+        ? Math.abs(Math.sin(t * 14)) * 5
+        : c.phase === 'beg'
+          ? Math.abs(Math.sin(t * 5.5)) * 3
+          : arch === CREATURE_ARCHETYPE.TRICKSTER && c.phase !== 'sleep' && c.phase !== 'stunned'
+            ? Math.abs(Math.sin(t * 8.2)) * 2.4
+            : c.mood > 0.78
+              ? Math.abs(Math.sin(t * 7)) * 2.5
+              : 0;
     const sadDroop = c.mood < 0.28 && c.phase !== 'stunned' ? 3 : 0;
     const g = c.growth || 1;
 
-    // 1. Ground shadow & Alignment aura ring scaled by growth
+    // 1. Ground shadow, Archetype/Alignment sigil & Colossal Titan halo (all scaled by growth)
     const sunDx = this.world.getSunShadowOffsetX ? this.world.getSunShadowOffsetX() * 0.65 * g : 0;
     ctx.save();
     ctx.fillStyle = 'rgba(12, 28, 18, 0.36)';
@@ -1348,23 +2082,34 @@ export class CreatureAISystem {
     ctx.ellipse(c.x + sunDx, c.y + 2, 30 * g, 13 * g, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    if (alignment >= 15) {
-      const strength = Math.min(1, (alignment - 15) / 85);
-      ctx.fillStyle = `rgba(255, 245, 170, ${(0.18 + strength * 0.24).toFixed(2)})`;
+    if (alignment >= 15 || arch === CREATURE_ARCHETYPE.GUARDIAN) {
+      const strength = Math.min(1, Math.max(0.25, (alignment - 10) / 90));
+      ctx.fillStyle = `rgba(255, 245, 170, ${(0.18 + strength * 0.22).toFixed(2)})`;
       ctx.beginPath();
       ctx.ellipse(c.x, c.y + 2, (36 + strength * 6) * g, (16 + strength * 3) * g, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = `rgba(255, 248, 200, ${(0.45 + strength * 0.4).toFixed(2)})`;
+      ctx.strokeStyle =
+        arch === CREATURE_ARCHETYPE.GUARDIAN
+          ? 'rgba(180, 248, 255, 0.72)'
+          : `rgba(255, 248, 200, ${(0.45 + strength * 0.4).toFixed(2)})`;
       ctx.lineWidth = 2;
       ctx.stroke();
-    } else if (alignment <= -15) {
-      const strength = Math.min(1, (-alignment - 15) / 85);
-      ctx.fillStyle = `rgba(210, 35, 65, ${(0.2 + strength * 0.28).toFixed(2)})`;
+    } else if (alignment <= -15 || arch === CREATURE_ARCHETYPE.TYRANT) {
+      const strength = Math.min(1, Math.max(0.28, (-alignment - 10) / 90));
+      ctx.fillStyle = `rgba(210, 35, 65, ${(0.2 + strength * 0.26).toFixed(2)})`;
       ctx.beginPath();
       ctx.ellipse(c.x, c.y + 2, (36 + strength * 6) * g, (16 + strength * 3) * g, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = `rgba(255, 75, 95, ${(0.45 + strength * 0.45).toFixed(2)})`;
+      ctx.strokeStyle = `rgba(255, 75, 95, ${(0.48 + strength * 0.42).toFixed(2)})`;
       ctx.lineWidth = 2;
+      ctx.stroke();
+    } else if (arch === CREATURE_ARCHETYPE.TRICKSTER) {
+      ctx.fillStyle = 'rgba(105, 240, 174, 0.16)';
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y + 2, 36 * g, 16 * g, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255, 232, 133, 0.62)';
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     } else if (isHovered) {
       ctx.strokeStyle = 'rgba(200, 245, 255, 0.72)';
@@ -1373,9 +2118,26 @@ export class CreatureAISystem {
       ctx.ellipse(c.x, c.y + 2, 34 * g, 15 * g, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
+
+    // Colossal Titan outer majesty ring when mature (growth >= 1.64)
+    if (g >= TITAN_GROWTH_THRESHOLD) {
+      const pulse = 0.85 + Math.sin(t * 2.8) * 0.15;
+      ctx.strokeStyle =
+        arch === CREATURE_ARCHETYPE.TYRANT
+          ? 'rgba(255, 90, 110, 0.42)'
+          : arch === CREATURE_ARCHETYPE.TRICKSTER
+            ? 'rgba(105, 240, 174, 0.42)'
+            : arch === CREATURE_ARCHETYPE.GUARDIAN
+              ? 'rgba(255, 236, 150, 0.48)'
+              : 'rgba(210, 242, 255, 0.36)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y + 2, 44 * g * pulse, 19 * g * pulse, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
     ctx.restore();
 
-    // 2. White Wolf sprite frame scaled smoothly by c.growth (cub 4-legged -> adult 2-legged)
+    // 2. White Wolf sprite frame scaled smoothly by c.growth (cub 4-legged -> towering Titan 2-legged)
     const img = gameState.assets.images[c.spriteKey] || gameState.assets.images.snow_wolf;
     const drawX = Math.round(c.x);
     const drawY = Math.round(c.y - happyBounce + sadDroop);
@@ -1408,13 +2170,13 @@ export class CreatureAISystem {
         dstH
       );
 
-      if (alignment >= 35) {
-        ctx.fillStyle = 'rgba(255, 250, 195, 0.14)';
+      if (alignment >= 35 || arch === CREATURE_ARCHETYPE.GUARDIAN) {
+        ctx.fillStyle = 'rgba(255, 250, 195, 0.13)';
         ctx.beginPath();
         ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
-      } else if (alignment <= -35) {
-        ctx.fillStyle = 'rgba(220, 30, 60, 0.18)';
+      } else if (alignment <= -35 || arch === CREATURE_ARCHETYPE.TYRANT) {
+        ctx.fillStyle = 'rgba(220, 30, 60, 0.16)';
         ctx.beginPath();
         ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
@@ -1426,17 +2188,51 @@ export class CreatureAISystem {
       ctx.fillRect(Math.round(-14 * g), Math.round(-14 * g), Math.round(28 * g), Math.round(12 * g));
     }
 
+    // Subtle orbiting archetype pixel sparkles (zero GC, zero shadowBlur)
+    if (arch === CREATURE_ARCHETYPE.GUARDIAN) {
+      for (let i = 0; i < 3; i++) {
+        const a = t * 1.9 + i * 2.094;
+        const px = Math.round(Math.cos(a) * 28 * g);
+        const py = Math.round(-c.renderH * 0.52 + Math.sin(a) * 10 * g);
+        ctx.fillStyle = i === 0 ? '#80f5ff' : '#ffe885';
+        ctx.fillRect(px - 1, py - 1, 3, 3);
+      }
+    } else if (arch === CREATURE_ARCHETYPE.TRICKSTER) {
+      for (let i = 0; i < 3; i++) {
+        const a = t * 3.1 + i * 2.094;
+        const px = Math.round(Math.sin(a) * 26 * g);
+        const py = Math.round(-c.renderH * 0.48 + Math.sin(a * 2) * 11 * g);
+        ctx.fillStyle = i === 1 ? '#ffd54f' : '#69f0ae';
+        ctx.fillRect(px - 1, py - 1, 3, 3);
+      }
+    } else if (arch === CREATURE_ARCHETYPE.TYRANT) {
+      for (let i = 0; i < 3; i++) {
+        const prog = (t * 0.95 + i * 0.333) % 1;
+        const px = Math.round(Math.sin(t * 2.4 + i * 2.1) * 20 * g);
+        const py = Math.round(-6 - prog * c.renderH * 0.78);
+        ctx.fillStyle = prog < 0.5 ? '#ff5252' : '#ff9800';
+        ctx.fillRect(px - 1, py - 1, 3, 3);
+      }
+    }
+
     if (c.carryingKind) {
+      const s = Math.max(1, g * 0.85);
+      const topY = Math.round(-c.renderH - 2);
       if (c.carryingKind === 'food') {
         ctx.fillStyle = '#e67e22';
-        ctx.fillRect(-9, -c.renderH - 2, 18, 9);
+        ctx.fillRect(Math.round(-9 * s), topY, Math.round(18 * s), Math.round(9 * s));
         ctx.fillStyle = '#ffd97d';
-        ctx.fillRect(-6, -c.renderH - 4, 12, 4);
+        ctx.fillRect(Math.round(-6 * s), Math.round(topY - 2 * s), Math.round(12 * s), Math.round(4 * s));
+      } else if (c.carryingKind === 'stone') {
+        ctx.fillStyle = '#607d8b';
+        ctx.fillRect(Math.round(-8 * s), Math.round(topY - 1), Math.round(16 * s), Math.round(9 * s));
+        ctx.fillStyle = '#80f5ff';
+        ctx.fillRect(Math.round(-3 * s), Math.round(topY - 3 * s), Math.round(6 * s), Math.round(5 * s));
       } else {
         ctx.fillStyle = '#8d5524';
-        ctx.fillRect(-10, -c.renderH - 2, 20, 8);
+        ctx.fillRect(Math.round(-10 * s), topY, Math.round(20 * s), Math.round(8 * s));
         ctx.fillStyle = '#d4a373';
-        ctx.fillRect(6, -c.renderH - 2, 4, 8);
+        ctx.fillRect(Math.round(6 * s), topY, Math.round(4 * s), Math.round(8 * s));
       }
     }
 
@@ -1450,7 +2246,16 @@ export class CreatureAISystem {
     let icon = null;
     const hasBakedQuestion = c.animRow === 4 && c.animColOffset === 0;
     const hasBakedSleepZ = c.animRow === 5 && c.animColOffset === 4;
-    if (c.feedbackType === 'confused') {
+    if (c.phase === 'hesitate' || c.feedbackType === 'hesitate') {
+      // Always show high-contrast warning badge during Teaching Moment so player can intervene!
+      icon = 'hesitate';
+    } else if (c.phase === 'approach_miracle' || c.phase === 'mini_miracle' || c.feedbackType === 'mini_miracle') {
+      icon = 'mini_miracle';
+    } else if (c.phase === 'beg' || c.feedbackType === 'beg') {
+      icon = 'beg';
+    } else if (c.phase === 'fetch_go' || c.phase === 'fetch_return' || c.feedbackType === 'fetch') {
+      icon = 'fetch';
+    } else if (c.feedbackType === 'confused') {
       icon = hasBakedQuestion ? null : 'confused';
     } else if (c.phase === 'stunned' || c.feedbackType === 'slap') {
       icon = 'stun';
@@ -1460,7 +2265,7 @@ export class CreatureAISystem {
       icon = hasBakedQuestion ? null : 'curious';
     } else if (c.phase === 'extinguish' || c.feedbackType === 'extinguish') {
       icon = 'extinguish';
-    } else if (c.phase === 'sleep') {
+    } else if (c.phase === 'sleep' || c.phase === 'approach_sleep') {
       icon = hasBakedSleepZ ? null : 'sleep';
     } else if (c.feedbackType === 'pet' || c.phase === 'eat_fed') {
       icon = 'heart';
@@ -1475,14 +2280,14 @@ export class CreatureAISystem {
 
     if (icon) {
       ctx.save();
-      ctx.fillStyle = 'rgba(13, 27, 42, 0.78)';
+      ctx.fillStyle = 'rgba(13, 27, 42, 0.82)';
       ctx.fillRect(ix - 9, iy - 8, 18, 15);
       ctx.strokeStyle =
-        icon === 'steal_food' || icon === 'scare_villager' || icon === 'stun'
-          ? 'rgba(255, 110, 110, 0.7)'
-          : icon === 'extinguish' || icon === 'sad'
-            ? 'rgba(128, 222, 255, 0.75)'
-            : 'rgba(255, 240, 175, 0.7)';
+        icon === 'steal_food' || icon === 'scare_villager' || icon === 'stun' || icon === 'hesitate'
+          ? 'rgba(255, 110, 110, 0.85)'
+          : icon === 'extinguish' || icon === 'sad' || icon === 'mini_miracle'
+            ? 'rgba(128, 222, 255, 0.85)'
+            : 'rgba(255, 240, 175, 0.8)';
       ctx.lineWidth = 1;
       ctx.strokeRect(ix - 9, iy - 8, 18, 15);
 
@@ -1493,6 +2298,47 @@ export class CreatureAISystem {
         ctx.fillRect(ix - 5, iy - 2, 10, 3);
         ctx.fillRect(ix - 3, iy + 1, 6, 2);
         ctx.fillRect(ix - 1, iy + 3, 2, 2);
+      } else if (icon === 'mini_miracle') {
+        // Glowing spell diamond tinted by chosen context-smart miracle
+        const mType = c.miniMiracleType || 'rain';
+        ctx.fillStyle =
+          mType === 'fire'
+            ? '#ff7043'
+            : mType === 'heal'
+              ? '#69f0ae'
+              : mType === 'food'
+                ? '#ffd54f'
+                : '#4dd0e1';
+        ctx.fillRect(ix - 1, iy - 5, 2, 10);
+        ctx.fillRect(ix - 4, iy - 2, 8, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ix - 1, iy - 1, 2, 2);
+      } else if (icon === 'hesitate') {
+        // Amber/Red '? !' Teaching Moment alert
+        ctx.fillStyle = '#ffb74d';
+        ctx.fillRect(ix - 6, iy - 5, 5, 2);
+        ctx.fillRect(ix - 3, iy - 3, 2, 2);
+        ctx.fillRect(ix - 4, iy - 1, 2, 2);
+        ctx.fillRect(ix - 4, iy + 2, 2, 2);
+        ctx.fillStyle = '#ff5252';
+        ctx.fillRect(ix + 3, iy - 5, 2, 6);
+        ctx.fillRect(ix + 3, iy + 2, 2, 2);
+      } else if (icon === 'beg') {
+        // Warm golden paw-heart asking for affection
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(ix - 5, iy - 4, 2, 2);
+        ctx.fillRect(ix - 1, iy - 5, 2, 2);
+        ctx.fillRect(ix + 3, iy - 4, 2, 2);
+        ctx.fillStyle = '#ff80ab';
+        ctx.fillRect(ix - 3, iy - 1, 6, 4);
+        ctx.fillRect(ix - 1, iy + 3, 2, 1);
+      } else if (icon === 'fetch') {
+        // Bright playful sparkle star
+        ctx.fillStyle = '#ffe885';
+        ctx.fillRect(ix - 1, iy - 5, 2, 10);
+        ctx.fillRect(ix - 5, iy - 1, 10, 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(ix - 2, iy - 2, 4, 4);
       } else if (icon === 'extinguish') {
         ctx.fillStyle = '#4fc3f7';
         ctx.fillRect(ix - 1, iy - 5, 2, 3);

@@ -55,6 +55,21 @@ export class AudioSystem {
       eventBus.on('CREATURE_SCARED_VILLAGER', () => this.playRoar()),
       eventBus.on('CREATURE_EXTINGUISHED', () => this.playHeal()),
       eventBus.on('CREATURE_EVOLVED', () => this.playFanfare()),
+      eventBus.on('CREATURE_GROWTH_STAGE', () => this.playFanfare()),
+      eventBus.on('CREATURE_ARCHETYPE_CHANGED', (p) => {
+        if (p && p.archetype === 'tyrant') this.playRoar();
+        else this.playChime(NOTE.E5, NOTE.C6);
+      }),
+      eventBus.on('CREATURE_MINI_MIRACLE', (p) => {
+        if (!p) return;
+        const kind = p.outcome || p.type;
+        if (kind === 'rain') this.playRain();
+        else if (kind === 'fire') this.playFire();
+        else if (kind === 'campfire') this.playChime(NOTE.G4, NOTE.D5);
+        else if (kind === 'food') this.playChime(NOTE.E5, NOTE.G5);
+        else if (kind === 'heal') this.playHeal();
+      }),
+      eventBus.on('CREATURE_FETCH_RETURN', () => this.playChime(NOTE.G5, NOTE.C6)),
       eventBus.on('CREATURE_CONFUSED', () => this.playConfused()),
       eventBus.on('CREATURE_LEARNED', (p) => {
         if (p && p.delta > 0) this.playSoftPing(NOTE.A5);

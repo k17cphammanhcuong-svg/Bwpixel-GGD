@@ -272,6 +272,9 @@ export class WorldSystem {
         if (typeof pv.pop === 'number' && Number.isFinite(pv.pop)) {
           this._savedVillagerCount = Math.max(6, Math.min(gameState.village.maxPop, Math.floor(pv.pop)));
         }
+        if (typeof pv.wolfTrust === 'number' && Number.isFinite(pv.wolfTrust)) {
+          gameState.village.wolfTrust = Math.max(-100, Math.min(100, Math.round(pv.wolfTrust)));
+        }
       }
 
       if (parsed.belief && typeof parsed.belief === 'object') {
@@ -397,6 +400,7 @@ export class WorldSystem {
             wood: Math.max(0, Math.round(gameState.village.wood)),
             stone: Math.max(0, Math.round(gameState.village.stone)),
             pop: gameState.village.villagers.length,
+            wolfTrust: Math.max(-100, Math.min(100, Math.round(gameState.village.wolfTrust || 0))),
           },
           belief: {
             mana: Math.round(gameState.belief.mana),
@@ -502,6 +506,67 @@ export class WorldSystem {
 
   isPointOnIsland(x, y) {
     return this.getIslandFactor(x, y) <= 0.96;
+  }
+
+  _distToSegment(px, py, ax, ay, bx, by) {
+    const vx = bx - ax;
+    const vy = by - ay;
+    const l2 = vx * vx + vy * vy;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * vx + (py - ay) * vy) / l2)) : 0;
+    return Math.hypot(px - (ax + t * vx), py - (ay + t * vy));
+  }
+
+  /**
+   * Detects the hand-painted western lake & stream on island_map.webp while keeping
+   * the wooden bridge deck at (415, 520) safely walkable.
+   */
+  isPointInWesternWater(x, y) {
+    if (!this._usingIslandMap) return false;
+    if (x < 245 || x > 515 || y < 250 || y > 810) return false;
+    // Wooden bridge deck corridor
+    if (Math.hypot(x - 415, y - 520) < 40) return false;
+    // Northwest turquoise lake
+    const ldx = (x - 355) / 88;
+    const ldy = (y - 328) / 62;
+    if (ldx * ldx + ldy * ldy < 1) return true;
+    // Upper stream curve (lake -> bend -> north edge of bridge)
+    if (this._distToSegment(x, y, 315, 388, 290, 452) < 23) return true;
+    if (this._distToSegment(x, y, 290, 452, 372, 486) < 19) return true;
+    // Lower stream curve (south edge of bridge -> bend -> waterfall)
+    if (this._distToSegment(x, y, 442, 552, 468, 610) < 22) return true;
+    if (this._distToSegment(x, y, 468, 610, 342, 765) < 27) return true;
+    return false;
+  }
+
+  /**
+   * Zero-allocation path helper: if the straight walk segment crosses the western lake/stream
+   * and the wooden bridge brings the walker closer to their destination, routes via (415, 520) first.
+   */
+  resolveWalkTarget(fromX, fromY, toX, toY, outPt) {
+    outPt.x = toX;
+    outPt.y = toY;
+    if (!this._usingIslandMap) return outPt;
+    if (Math.hypot(fromX - 415, fromY - 520) < 34) return outPt;
+    // Never pull a walker backward once they have already crossed past the bridge
+    if (Math.hypot(toX - 415, toY - 520) >= Math.hypot(toX - fromX, toY - fromY)) {
+      return outPt;
+    }
+    // Quick bounding check before sampling
+    const minX = fromX < toX ? fromX : toX;
+    const maxX = fromX > toX ? fromX : toX;
+    if (maxX < 250 || minX > 515) return outPt;
+
+    for (let s = 1; s <= 4; s++) {
+      const f = s * 0.2;
+      const sx = fromX + (toX - fromX) * f;
+      const sy = fromY + (toY - fromY) * f;
+      if (this.isPointInWesternWater(sx, sy)) {
+        outPt.x = 415;
+        outPt.y = 520;
+        return outPt;
+      }
+    }
+    return outPt;
   }
 
   /**
@@ -988,9 +1053,9 @@ export class WorldSystem {
       { variant: 'stone', x: 1215, y: 445 },
       { variant: 'food', x: 735, y: 585 },
       { variant: 'food', x: 878, y: 590 },
-      // Western Forest (beside waterfall stream & lake)
-      { variant: 'oak', x: 465, y: 285 },
-      { variant: 'oak', x: 435, y: 365 },
+      // Western Forest (across wooden bridge & beside waterfall stream)
+      { variant: 'oak', x: 262, y: 515 },
+      { variant: 'oak', x: 285, y: 605 },
       { variant: 'oak', x: 495, y: 475 },
       { variant: 'pine', x: 525, y: 575 },
       { variant: 'pine', x: 585, y: 655 },
@@ -1126,6 +1191,35 @@ export class WorldSystem {
       if (buildings[i].type === 'house' && buildings[i].built) return buildings[i];
     }
     return null;
+  }
+
+  /**
+   * Picks a distributed shelter (built house, or shrine fallback) so villagers spread
+   * across all homes instead of piling onto the first built house.
+   */
+  findShelterBuilding(x, y, idSeed = 0) {
+    const buildings = gameState.world.buildings;
+    let best = null;
+    let bestScore = Infinity;
+    let houseIdx = 0;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (!b.built || b.type !== 'house') continue;
+      const dist = Math.hypot(b.x - x, b.y - y);
+      // Slight deterministic preference so different villagers claim different houses
+      const homeBias = houseIdx === (idSeed % 4) ? -140 : 0;
+      const score = dist + homeBias;
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+      houseIdx++;
+    }
+    return best || this.findBuildingByType('shrine');
+  }
+
+  getNightFactor() {
+    return this._getNightFactor();
   }
 
   findUnfinishedBuilding() {

@@ -1,5 +1,5 @@
 /* BW2-Pixel — Lightweight PWA Service Worker (cache-first assets, network-first code) */
-const CACHE_NAME = 'bw2-pixel-ggd-v3';
+const CACHE_NAME = 'bw2-pixel-ggd-v4';
 const CORE_SHELL = ['./index.html', './manifest.json'];
 
 self.addEventListener('install', (event) => {

@@ -256,6 +256,7 @@ export function createInitialGameState() {
       stone: 14,
       housingCap: 8,
       maxPop: 20,
+      wolfTrust: 10, // -100 (deep dread) to +100 (beloved guardian)
     },
     creature: null,
     belief: {

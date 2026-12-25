@@ -19,6 +19,8 @@ export const VILLAGER_STATE = Object.freeze({
   BUILD: 'Build',
   PRAY: 'Pray',
   SLEEP: 'Sleep',
+  SHELTER: 'Shelter',
+  SOCIAL: 'Social',
   FLEE: 'Flee',
   GRABBED: 'Grabbed',
 });
@@ -29,6 +31,7 @@ const FLEE_SPEED = 84;
 const ARRIVE_DIST = 26;
 const DISCIPLE_RADIUS = 88;
 const DISCIPLE_DURATION = 120;
+const GOLDEN_ANGLE = 2.3999632;
 
 export class VillagerAISystem {
   /**
@@ -38,11 +41,13 @@ export class VillagerAISystem {
     this.world = worldSystem;
     this._nextId = 1;
 
-    // Pre-allocated event payloads (zero GC in update loop)
+    // Pre-allocated event payloads & work buffers (zero GC in update loop)
     this._prayPayload = { villager: null, amount: 4 };
     this._needPayload = { villager: null, amount: 5 };
     this._disciplePayload = { villager: null, role: null };
     this._buildCompletePayload = { building: null };
+    this._roleCounts = { farm: 0, wood: 0, stone: 0, build: 0, pray: 0, social: 0 };
+    this._steerPt = { x: 0, y: 0 };
     this._popGrowthTimer = 18;
   }
 
@@ -120,14 +125,18 @@ export class VillagerAISystem {
             v.targetX = v.x + nx * 150;
             v.targetY = v.y + ny * 120;
             v.needIcon = 'scared';
-          } else if (payload.type === 'rain' || payload.type === 'food') {
-            v.faith = Math.min(100, v.faith + 14);
+          } else if (payload.type === 'rain' || payload.type === 'food' || payload.type === 'heal') {
+            v.faith = Math.min(100, v.faith + (payload.type === 'heal' ? 18 : 14));
             v.celebrateTimer = 2.0;
-            this.world.spawnSpark(v.x, v.y - 34, payload.type === 'food' ? '#ffd54f' : '#80f5ff');
+            const sparkColor =
+              payload.type === 'food' ? '#ffd54f' : payload.type === 'heal' ? '#69f0ae' : '#80f5ff';
+            this.world.spawnSpark(v.x, v.y - 34, sparkColor);
             if (payload.type === 'food' && v.hunger >= 35) {
               v.hunger = Math.max(0, v.hunger - 35);
+            } else if (payload.type === 'heal') {
+              v.energy = Math.min(100, v.energy + 28);
             }
-            if (v.state !== VILLAGER_STATE.FLEE) {
+            if (v.state !== VILLAGER_STATE.FLEE && v.state !== VILLAGER_STATE.SHELTER) {
               this._enterState(v, VILLAGER_STATE.PRAY);
               v.thinkTimer = 3.5;
             }
@@ -217,8 +226,10 @@ export class VillagerAISystem {
     list.length = 0;
     for (let i = 0; i < seeds.length; i++) {
       const s = seeds[i];
+      const idx = this._nextId++;
       list.push({
-        id: `vil_${this._nextId++}`,
+        id: `vil_${idx}`,
+        idNum: idx,
         entityType: 'villager',
         gender: s.gender,
         spriteKey: s.gender === 'female' ? 'villager_female' : 'villager_male',
@@ -245,9 +256,12 @@ export class VillagerAISystem {
         state: VILLAGER_STATE.IDLE,
         discipleRole: null, // 'farm' | 'wood' | 'stone' | 'build' | null
         discipleTimer: 0,
-        needIcon: null, // 'food' | 'farm' | 'wood' | 'stone' | 'sleep' | 'pray' | null
+        needIcon: null, // 'food' | 'farm' | 'wood' | 'stone' | 'sleep' | 'pray' | 'social' | 'shelter' | null
         thinkTimer: 0.1 + i * 0.15,
         actionTimer: 0,
+        socialCooldown: 10 + i * 4,
+        socialPartnerId: null,
+        wolfGreetCooldown: 4 + i * 2,
         targetId: null,
         targetX: s.x,
         targetY: s.y,
@@ -261,8 +275,8 @@ export class VillagerAISystem {
     const targetPop = Math.min(gameState.village.housingCap || 8, this.world._savedVillagerCount || 0);
     while (list.length < targetPop) {
       const gender = list.length % 2 === 0 ? 'male' : 'female';
-      const angle = list.length * 1.1;
-      this.spawnVillager(gender, cx + Math.cos(angle) * 62, cy + Math.sin(angle) * 40);
+      const angle = list.length * GOLDEN_ANGLE;
+      this.spawnVillager(gender, cx + Math.cos(angle) * 68, cy + Math.sin(angle) * 44);
     }
   }
 
@@ -293,8 +307,31 @@ export class VillagerAISystem {
     return best;
   }
 
+  _recountActiveRoles(villagers) {
+    const rc = this._roleCounts;
+    rc.farm = 0;
+    rc.wood = 0;
+    rc.stone = 0;
+    rc.build = 0;
+    rc.pray = 0;
+    rc.social = 0;
+    for (let i = 0; i < villagers.length; i++) {
+      const st = villagers[i].state;
+      if (st === VILLAGER_STATE.FARM) rc.farm++;
+      else if (st === VILLAGER_STATE.GATHER_WOOD) rc.wood++;
+      else if (st === VILLAGER_STATE.GATHER_STONE) rc.stone++;
+      else if (st === VILLAGER_STATE.BUILD) rc.build++;
+      else if (st === VILLAGER_STATE.PRAY) rc.pray++;
+      else if (st === VILLAGER_STATE.SOCIAL) rc.social++;
+    }
+  }
+
   update(dt) {
     const villagers = gameState.village.villagers;
+    this._recountActiveRoles(villagers);
+
+    const isStorm = Boolean(gameState.world.event && gameState.world.event.type === 'storm');
+    const nightF = this.world.getNightFactor ? this.world.getNightFactor() : 0;
 
     for (let i = 0; i < villagers.length; i++) {
       const v = villagers[i];
@@ -302,6 +339,13 @@ export class VillagerAISystem {
       // Recover squash-and-stretch
       v.scaleX += (1 - v.scaleX) * Math.min(1, dt * 12);
       v.scaleY += (1 - v.scaleY) * Math.min(1, dt * 12);
+
+      if (v.socialCooldown > 0) {
+        v.socialCooldown = Math.max(0, v.socialCooldown - dt);
+      }
+      if (v.wolfGreetCooldown > 0) {
+        v.wolfGreetCooldown = Math.max(0, v.wolfGreetCooldown - dt);
+      }
 
       if (v.grabbed) {
         v.state = VILLAGER_STATE.GRABBED;
@@ -331,7 +375,7 @@ export class VillagerAISystem {
         v.angle += (0 - v.angle) * Math.min(1, dt * 14);
       }
 
-      // If in water, swim back toward island center
+      // If in ocean water, swim back toward island center
       if (!this.world.isPointOnIsland(v.x, v.y)) {
         v.inWater = true;
         const { cx, cy } = gameState.world.island;
@@ -349,6 +393,11 @@ export class VillagerAISystem {
       v.hunger = Math.min(100, v.hunger + dt * 1.05);
       if (v.state === VILLAGER_STATE.SLEEP) {
         v.energy = Math.min(100, v.energy + dt * 14);
+      } else if (v.state === VILLAGER_STATE.SOCIAL) {
+        v.energy = Math.min(100, v.energy + dt * 4.5);
+        v.faith = Math.min(100, v.faith + dt * 1.2);
+      } else if (v.state === VILLAGER_STATE.SHELTER) {
+        v.energy = Math.min(100, v.energy + dt * 2.5);
       } else {
         const baseDrain =
           v.state === VILLAGER_STATE.GATHER_WOOD ||
@@ -363,29 +412,71 @@ export class VillagerAISystem {
           gameState.season.moisture < 0.4;
         let drain = isDrought ? baseDrain * 1.2 : baseDrain;
 
-        // Social & emotional reaction to the White Wolf's Good/Evil alignment
+        // Long-term Village Attitude & Archetype Presence toward the White Wolf (scales with Wolf size!)
         const wolf = gameState.creature;
         if (wolf) {
           const wdx = v.x - wolf.x;
           const wdy = v.y - wolf.y;
           const wDist = Math.hypot(wdx, wdy);
-          if (wDist <= 145) {
-            const align = gameState.belief.alignment;
-            if (align >= 25) {
-              v.faith = Math.min(100, v.faith + dt * 1.4);
-            } else if (align <= -25) {
-              drain *= 1.15;
-              if (wDist < 54 && wDist > 1) {
-                const nx = wdx / wDist;
-                const ny = wdy / wDist;
-                const sx = v.x + nx * 24 * dt;
-                const sy = v.y + ny * 24 * dt;
-                if (this.world.isPointOnIsland(sx, sy)) {
-                  v.x = sx;
-                  v.y = sy;
-                }
+          const trust = gameState.village.wolfTrust || 0;
+          const align = gameState.belief.alignment || 0;
+          const arch = wolf.archetype || 'neutral';
+          const auraR = Math.round(145 * Math.max(1, (wolf.growth || 1) * 0.85));
+
+          if (wDist <= auraR && (arch === 'guardian' || trust >= 30 || align >= 25)) {
+            const isGuardian = arch === 'guardian';
+            if (isGuardian) drain *= 0.82;
+            v.faith = Math.min(100, v.faith + dt * (isGuardian ? 2.2 : trust >= 30 ? 1.8 : 1.4));
+            if (
+              (trust >= 30 || isGuardian) &&
+              wDist <= auraR - 15 &&
+              v.wolfGreetCooldown <= 0 &&
+              v.state !== VILLAGER_STATE.FLEE
+            ) {
+              v.wolfGreetCooldown = 18 + ((v.idNum || 1) % 4) * 3;
+              v.celebrateTimer = 1.1;
+              v.facing = wolf.x >= v.x ? 1 : -1;
+              v.faith = Math.min(100, v.faith + 4);
+              this.world.spawnSpark(v.x, v.y - 34, isGuardian ? '#80f5ff' : '#ffe885');
+              this._needPayload.villager = v;
+              this._needPayload.amount = isGuardian ? 3 : 2;
+              eventBus.emit('villager:needMet', this._needPayload);
+            }
+          } else if (wDist <= auraR + 15 && (arch === 'tyrant' || trust <= -30 || align <= -25)) {
+            const isTyrant = arch === 'tyrant';
+            drain *= 1.15;
+            // Classic God Game Evil payoff: dread around a Tyrant Wolf accelerates villager labor/prayers (+22%)
+            if (isTyrant && v.actionTimer > 0) {
+              v.actionTimer = Math.max(0, v.actionTimer - dt * 0.22);
+            }
+            if (wDist < Math.round(68 * Math.max(1, (wolf.growth || 1) * 0.8)) && wDist > 1) {
+              const nx = wdx / wDist;
+              const ny = wdy / wDist;
+              const pushSpd = trust <= -30 || isTyrant ? 32 : 24;
+              const sx = v.x + nx * pushSpd * dt;
+              const sy = v.y + ny * pushSpd * dt;
+              if (this.world.isPointOnIsland(sx, sy) && !this.world.isPointInWesternWater(sx, sy)) {
+                v.x = sx;
+                v.y = sy;
               }
             }
+            // Deep dread causes villagers to offer urgent Fear Prayers (generates Evil Mana!)
+            if (
+              (trust <= -30 || isTyrant) &&
+              v.wolfGreetCooldown <= 0 &&
+              v.state !== VILLAGER_STATE.FLEE &&
+              v.state !== VILLAGER_STATE.SHELTER
+            ) {
+              v.wolfGreetCooldown = 22 + ((v.idNum || 1) % 4) * 3;
+              this._enterState(v, VILLAGER_STATE.PRAY);
+              v.thinkTimer = 3.2;
+              this._prayPayload.villager = v;
+              this._prayPayload.amount = isTyrant ? 4 : 3;
+              eventBus.emit('villager:pray', this._prayPayload);
+            }
+          } else if (wDist <= auraR && arch === 'trickster') {
+            drain *= 0.9;
+            v.faith = Math.min(100, v.faith + dt * 1.2);
           }
         }
 
@@ -411,7 +502,7 @@ export class VillagerAISystem {
           const ny = hdy / hDist;
           const sx = v.x + nx * 30 * dt;
           const sy = v.y + ny * 30 * dt;
-          if (this.world.isPointOnIsland(sx, sy)) {
+          if (this.world.isPointOnIsland(sx, sy) && !this.world.isPointInWesternWater(sx, sy)) {
             v.x = sx;
             v.y = sy;
           }
@@ -438,18 +529,30 @@ export class VillagerAISystem {
         continue;
       }
 
+      // Leave shelter promptly when a storm clears
+      if (v.state === VILLAGER_STATE.SHELTER && !isStorm) {
+        v.state = VILLAGER_STATE.IDLE;
+        v.thinkTimer = 0.2;
+      }
+
+      // Morning wake-up when dawn breaks and villager is rested
+      if (v.state === VILLAGER_STATE.SLEEP && nightF < 0.22 && v.energy >= 64 && v.targetId !== 'campfire') {
+        v.state = VILLAGER_STATE.IDLE;
+        v.thinkTimer = 0.25;
+      }
+
       // Periodic Utility AI re-evaluation
       v.thinkTimer -= dt;
       if (v.thinkTimer <= 0 || v.state === VILLAGER_STATE.IDLE || v.state === VILLAGER_STATE.GRABBED) {
-        this._evaluateUtility(v);
+        this._evaluateUtility(v, isStorm, nightF);
         v.thinkTimer = 1.1 + (i % 3) * 0.25;
       }
 
       // Execute current AI action
-      this._executeState(v, dt);
+      this._executeState(v, dt, isStorm);
 
       // Update floating pixel need icon
-      this._updateNeedIcon(v);
+      this._updateNeedIcon(v, isStorm);
     }
 
     this._resolveVillagerSeparation();
@@ -460,6 +563,7 @@ export class VillagerAISystem {
     const idx = this._nextId++;
     const v = {
       id: `vil_${idx}`,
+      idNum: idx,
       entityType: 'villager',
       gender,
       spriteKey: gender === 'female' ? 'villager_female' : 'villager_male',
@@ -487,6 +591,9 @@ export class VillagerAISystem {
       needIcon: null,
       thinkTimer: 0.4,
       actionTimer: 0,
+      socialCooldown: 12 + (idx % 5) * 4,
+      socialPartnerId: null,
+      wolfGreetCooldown: 6,
       targetId: null,
       targetX: x,
       targetY: y,
@@ -660,11 +767,28 @@ export class VillagerAISystem {
 
   /**
    * Utility AI scoring: picks the highest-priority action without allocating arrays/objects.
+   * Balances labor dynamically across the village, respects Day/Night & Storm weather,
+   * and weaves in brief Social chats when villagers are fed and rested.
    */
-  _evaluateUtility(v) {
-    // Keep sleeping until rested enough
-    if (v.state === VILLAGER_STATE.SLEEP && v.energy < 82 && v.hunger < 88) {
+  _evaluateUtility(v, isStorm = false, nightF = 0) {
+    // Keep sleeping until rested enough (unless dawn wake-up in update() cleared SLEEP)
+    if (v.state === VILLAGER_STATE.SLEEP && v.energy < 82 && v.hunger < 88 && !isStorm) {
       return;
+    }
+    // Let an ongoing short social chat finish naturally unless storm or urgent hunger/fatigue hits
+    if (v.state === VILLAGER_STATE.SOCIAL && !isStorm && v.hunger < 74 && v.energy > 22) {
+      return;
+    }
+
+    const idNum = v.idNum || 1;
+    const pop = Math.max(1, gameState.village.villagers.length);
+    const rc = this._roleCounts;
+    const isNightWatch = idNum % 4 === 0; // ~25% keep light duties at night so village stays alive
+
+    // 0. Storm Shelter score (high priority during offshore Storms)
+    let shelterScore = 0;
+    if (isStorm) {
+      shelterScore = 92;
     }
 
     // 1. Eat score (urgent when hunger rises)
@@ -673,10 +797,13 @@ export class VillagerAISystem {
       eatScore = 45 + (v.hunger - 52) * 1.25;
     }
 
-    // 2. Sleep score (urgent when energy drops)
+    // 2. Sleep score (urgent when energy drops, boosted smoothly at night for non-night-watch)
     let sleepScore = 0;
     if (v.energy <= 32) {
       sleepScore = 42 + (32 - v.energy) * 1.75;
+    }
+    if (nightF >= 0.45 && !isNightWatch && v.discipleTimer <= 0 && v.energy < 80) {
+      sleepScore = Math.max(sleepScore, 34 + nightF * 34 + (80 - v.energy) * 0.35);
     }
 
     // 3. Farm / Build / GatherWood / GatherStone scores
@@ -725,6 +852,34 @@ export class VillagerAISystem {
       stoneScore = gameState.village.stone < 20 ? 44 : 24;
     }
 
+    // Dynamic Job Crowding Penalty (prevents the whole village piling into one chore)
+    const ownFarm = v.state === VILLAGER_STATE.FARM ? 1 : 0;
+    const ownWood = v.state === VILLAGER_STATE.GATHER_WOOD ? 1 : 0;
+    const ownStone = v.state === VILLAGER_STATE.GATHER_STONE ? 1 : 0;
+    const ownBuild = v.state === VILLAGER_STATE.BUILD ? 1 : 0;
+    const ownPray = v.state === VILLAGER_STATE.PRAY ? 1 : 0;
+    const ownSocial = v.state === VILLAGER_STATE.SOCIAL ? 1 : 0;
+
+    const farmCap = Math.max(2, Math.min(hasFarms ? farms.length * 2 : 2, Math.ceil(pop * 0.35)));
+    const woodCap = Math.max(2, Math.ceil(pop * 0.28));
+    const stoneCap = Math.max(1, Math.ceil(pop * 0.22));
+    const buildCap = Math.max(2, Math.ceil(pop * 0.3));
+    const prayCap = Math.max(2, Math.ceil(pop * 0.28));
+
+    if (rc.farm - ownFarm >= farmCap) farmScore -= (rc.farm - ownFarm - farmCap + 1) * 14;
+    if (rc.wood - ownWood >= woodCap) woodScore -= (rc.wood - ownWood - woodCap + 1) * 13;
+    if (rc.stone - ownStone >= stoneCap) stoneScore -= (rc.stone - ownStone - stoneCap + 1) * 13;
+    if (rc.build - ownBuild >= buildCap) buildScore -= (rc.build - ownBuild - buildCap + 1) * 12;
+
+    // Slow heavy outdoor labor slightly at night (non-Disciples prefer rest/hearth/social)
+    if (nightF >= 0.45 && !isNightWatch && v.discipleTimer <= 0) {
+      const nightPenalty = nightF * 18;
+      farmScore -= nightPenalty;
+      woodScore -= nightPenalty;
+      stoneScore -= nightPenalty;
+      buildScore -= nightPenalty * 0.7;
+    }
+
     // Disciple role boost when guided by God Hand
     if (v.discipleTimer > 0) {
       if (v.discipleRole === 'farm' && hasFarms) farmScore += 42;
@@ -734,18 +889,36 @@ export class VillagerAISystem {
     }
 
     // Subtle per-villager role diversity so the village splits labor naturally
-    const idNum = parseInt(v.id.slice(4), 10) || 1;
     if (idNum % 3 === 0) farmScore += 8;
     else if (idNum % 3 === 1) woodScore += 6;
     else stoneScore += 4;
 
-    // 4. Pray score (restrained so villagers don't abandon farm/work to sit at the Shrine)
+    // 4. Pray score (restrained + crowding-aware so villagers don't clump at the Shrine)
     let prayScore = 0;
     if (v.hunger < 58 && v.energy > 32) {
       prayScore = 24 + v.faith * 0.22;
       if (gameState.village.food >= 70 && gameState.village.wood >= 30 && !unfinished) {
         prayScore += 18;
       }
+      if (rc.pray - ownPray >= prayCap) {
+        prayScore -= (rc.pray - ownPray - prayCap + 1) * 11;
+      }
+    }
+
+    // 5. Social score (brief village chats near Market / Plaza / Campfire when fed & rested)
+    let socialScore = 0;
+    if (
+      !isStorm &&
+      v.socialCooldown <= 0 &&
+      v.discipleTimer <= 0 &&
+      v.hunger < 50 &&
+      v.energy > 42 &&
+      rc.social - ownSocial < 4
+    ) {
+      socialScore = 36 + (nightF >= 0.35 ? nightF * 20 : 0);
+      const market = this.world.findBuildingByType('market');
+      if (market && market.built) socialScore += 8;
+      if (gameState.village.food >= 60 && !unfinished) socialScore += 10;
     }
 
     // Seasonal Utility tuning (no mass death when granary is empty)
@@ -778,6 +951,14 @@ export class VillagerAISystem {
     if (sleepScore > bestScore) {
       bestScore = sleepScore;
       bestState = VILLAGER_STATE.SLEEP;
+    }
+    if (shelterScore > bestScore) {
+      bestScore = shelterScore;
+      bestState = VILLAGER_STATE.SHELTER;
+    }
+    if (socialScore > bestScore) {
+      bestScore = socialScore;
+      bestState = VILLAGER_STATE.SOCIAL;
     }
     if (farmScore > bestScore && hasFarms) {
       bestScore = farmScore;
@@ -831,26 +1012,82 @@ export class VillagerAISystem {
     return best;
   }
 
+  _findSocialPartner(v) {
+    const villagers = gameState.village.villagers;
+    let best = null;
+    let bestDist = 260;
+    for (let i = 0; i < villagers.length; i++) {
+      const ov = villagers[i];
+      if (ov.id === v.id || ov.grabbed || ov.inWater) continue;
+      if (
+        ov.state !== VILLAGER_STATE.SOCIAL &&
+        ov.state !== VILLAGER_STATE.PRAY &&
+        ov.state !== VILLAGER_STATE.IDLE
+      ) {
+        continue;
+      }
+      const d = Math.hypot(ov.x - v.x, ov.y - v.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = ov;
+      }
+    }
+    return best;
+  }
+
+  _adjustRoleCount(state, delta) {
+    const rc = this._roleCounts;
+    if (state === VILLAGER_STATE.FARM) rc.farm = Math.max(0, rc.farm + delta);
+    else if (state === VILLAGER_STATE.GATHER_WOOD) rc.wood = Math.max(0, rc.wood + delta);
+    else if (state === VILLAGER_STATE.GATHER_STONE) rc.stone = Math.max(0, rc.stone + delta);
+    else if (state === VILLAGER_STATE.BUILD) rc.build = Math.max(0, rc.build + delta);
+    else if (state === VILLAGER_STATE.PRAY) rc.pray = Math.max(0, rc.pray + delta);
+    else if (state === VILLAGER_STATE.SOCIAL) rc.social = Math.max(0, rc.social + delta);
+  }
+
   _enterState(v, nextState) {
+    if (v.state !== nextState) {
+      this._adjustRoleCount(v.state, -1);
+      this._adjustRoleCount(nextState, 1);
+    }
     v.state = nextState;
     v.actionTimer = 0;
+    v.socialPartnerId = null;
+
+    const idNum = v.idNum || 1;
+    const slotAngle = idNum * GOLDEN_ANGLE;
 
     if (nextState === VILLAGER_STATE.EAT) {
       const granary = this.world.findBuildingByType('granary');
       if (granary) {
         v.targetId = granary.id;
-        v.targetX = granary.x + (v.x < granary.x ? -24 : 24);
-        v.targetY = granary.y + 22;
+        v.targetX = granary.x + Math.cos(slotAngle) * 34;
+        v.targetY = granary.y + 18 + Math.sin(slotAngle) * 14;
       }
       return;
     }
 
-    if (nextState === VILLAGER_STATE.SLEEP) {
-      const house = this.world.findBuiltHouse();
-      if (house) {
-        v.targetId = house.id;
-        v.targetX = house.x + (v.x < house.x ? -20 : 20);
-        v.targetY = house.y + 20;
+    if (nextState === VILLAGER_STATE.SLEEP || nextState === VILLAGER_STATE.SHELTER) {
+      // Prefer active campfire on cold nights when sleeping, else distributed houses
+      if (nextState === VILLAGER_STATE.SLEEP) {
+        const zones = gameState.miracle.zones;
+        for (let i = 0; i < zones.length; i++) {
+          const z = zones[i];
+          if (z.active && z.type === 'campfire') {
+            v.targetId = 'campfire';
+            v.targetX = z.x + Math.cos(slotAngle) * 38;
+            v.targetY = z.y + Math.sin(slotAngle) * 22;
+            return;
+          }
+        }
+      }
+      const shelter = this.world.findShelterBuilding
+        ? this.world.findShelterBuilding(v.x, v.y, idNum)
+        : this.world.findBuiltHouse();
+      if (shelter) {
+        v.targetId = shelter.id;
+        v.targetX = shelter.x + Math.cos(slotAngle) * 36;
+        v.targetY = shelter.y + 16 + Math.sin(slotAngle) * 14;
       } else {
         v.targetId = 'rest';
         v.targetX = v.x;
@@ -859,13 +1096,42 @@ export class VillagerAISystem {
       return;
     }
 
+    if (nextState === VILLAGER_STATE.SOCIAL) {
+      const partner = this._findSocialPartner(v);
+      if (partner) {
+        v.socialPartnerId = partner.id;
+        v.targetId = partner.id;
+        v.targetX = partner.x + (v.x < partner.x ? -24 : 24);
+        v.targetY = partner.y + (idNum % 2 === 0 ? -4 : 6);
+        return;
+      }
+      // Gather at Market or central Shrine stone plaza for social chat
+      const market = this.world.findBuildingByType('market');
+      const hub = market && market.built ? market : this.world.findBuildingByType('shrine');
+      if (hub) {
+        v.targetId = hub.id;
+        v.targetX = hub.x + Math.cos(slotAngle) * 48;
+        v.targetY = hub.y + 18 + Math.sin(slotAngle) * 24;
+      } else {
+        v.targetId = 'plaza';
+        v.targetX = gameState.world.island.cx + Math.cos(slotAngle) * 42;
+        v.targetY = gameState.world.island.cy + Math.sin(slotAngle) * 26;
+      }
+      return;
+    }
+
     if (nextState === VILLAGER_STATE.FARM) {
       const farm = this.world.findBestFarm ? this.world.findBestFarm(v) : null;
       if (farm) {
         v.targetId = farm.id;
-        v.targetX = farm.x + ((parseInt(v.id.slice(4), 10) || 1) % 2 === 0 ? -14 : 14);
-        v.targetY = farm.y + ((parseInt(v.id.slice(4), 10) || 1) % 3 === 0 ? -6 : 8);
+        // Spread farmers neatly across the wide terraced farm bed
+        const spreadX = Math.max(18, farm.w * 0.34);
+        const spreadY = Math.max(10, farm.h * 0.28);
+        v.targetX = farm.x + Math.cos(slotAngle) * spreadX;
+        v.targetY = farm.y + Math.sin(slotAngle) * spreadY;
       } else {
+        this._adjustRoleCount(VILLAGER_STATE.FARM, -1);
+        this._adjustRoleCount(VILLAGER_STATE.PRAY, 1);
         v.state = VILLAGER_STATE.PRAY;
       }
       return;
@@ -875,9 +1141,11 @@ export class VillagerAISystem {
       const site = this.world.findUnfinishedBuilding();
       if (site) {
         v.targetId = site.id;
-        v.targetX = site.x + (v.x < site.x ? -24 : 24);
-        v.targetY = site.y + 18;
+        v.targetX = site.x + Math.cos(slotAngle) * 34;
+        v.targetY = site.y + 14 + Math.sin(slotAngle) * 14;
       } else {
+        this._adjustRoleCount(VILLAGER_STATE.BUILD, -1);
+        this._adjustRoleCount(VILLAGER_STATE.PRAY, 1);
         v.state = VILLAGER_STATE.PRAY;
       }
       return;
@@ -890,6 +1158,8 @@ export class VillagerAISystem {
         v.targetX = tree.x + (v.x < tree.x ? -22 : 22);
         v.targetY = tree.y + 8;
       } else {
+        this._adjustRoleCount(VILLAGER_STATE.GATHER_WOOD, -1);
+        this._adjustRoleCount(VILLAGER_STATE.PRAY, 1);
         v.state = VILLAGER_STATE.PRAY;
       }
       return;
@@ -899,8 +1169,8 @@ export class VillagerAISystem {
       const mine = this.world.findBuildingByType('mine_tunnel');
       if (mine && mine.built) {
         v.targetId = mine.id;
-        v.targetX = mine.x + (v.x < mine.x ? -26 : 26);
-        v.targetY = mine.y + 16;
+        v.targetX = mine.x + Math.cos(slotAngle) * 32;
+        v.targetY = mine.y + 14 + Math.sin(slotAngle) * 12;
         return;
       }
       const rock = this._findBalancedResource(v, 'stone');
@@ -909,6 +1179,8 @@ export class VillagerAISystem {
         v.targetX = rock.x + (v.x < rock.x ? -22 : 22);
         v.targetY = rock.y + 8;
       } else {
+        this._adjustRoleCount(VILLAGER_STATE.GATHER_STONE, -1);
+        this._adjustRoleCount(VILLAGER_STATE.PRAY, 1);
         v.state = VILLAGER_STATE.PRAY;
       }
       return;
@@ -918,7 +1190,6 @@ export class VillagerAISystem {
     const wonder = this.world.findBuildingByType('wonder');
     const market = this.world.findBuildingByType('market');
     const shrine = this.world.findBuildingByType('shrine');
-    const idNum = parseInt(v.id.slice(4), 10) || 1;
     let altarTarget = shrine;
     if (wonder && wonder.built && idNum % 3 === 0) {
       altarTarget = wonder;
@@ -926,10 +1197,9 @@ export class VillagerAISystem {
       altarTarget = market;
     }
     if (altarTarget) {
-      const angle = idNum * 1.15;
       v.targetId = altarTarget.id;
-      v.targetX = altarTarget.x + Math.cos(angle) * 44;
-      v.targetY = altarTarget.y + 18 + Math.sin(angle) * 20;
+      v.targetX = altarTarget.x + Math.cos(slotAngle) * 50;
+      v.targetY = altarTarget.y + 18 + Math.sin(slotAngle) * 24;
     }
   }
 
@@ -947,7 +1217,76 @@ export class VillagerAISystem {
     return false;
   }
 
-  _executeState(v, dt) {
+  /**
+   * Moves villager smoothly toward (tx, ty), automatically routing across the wooden bridge
+   * if the straight path crosses the western lake/stream on island_map.webp (zero GC).
+   */
+  _moveTowardTarget(v, tx, ty, speed, dt) {
+    const pt = this.world.resolveWalkTarget
+      ? this.world.resolveWalkTarget(v.x, v.y, tx, ty, this._steerPt)
+      : ((this._steerPt.x = tx), (this._steerPt.y = ty), this._steerPt);
+
+    const dx = pt.x - v.x;
+    const dy = pt.y - v.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 0.5) return;
+
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const nextX = v.x + nx * speed * dt;
+    const nextY = v.y + ny * speed * dt;
+
+    const inWestWater = this.world.isPointInWesternWater && this.world.isPointInWesternWater(nextX, nextY);
+    if (this.world.isPointOnIsland(nextX, nextY) && !inWestWater) {
+      v.x = nextX;
+      v.y = nextY;
+      // Gently wear grass into Desire Paths when using procedural fallback map
+      if (this.world.stampPath && Math.random() < dt * 2.2) {
+        this.world.stampPath(v.x, v.y);
+      }
+    } else if (inWestWater) {
+      // Slide along the dry bank toward the wooden bridge at (415, 520) without stepping in water
+      const step = speed * dt;
+      const bdx = 415 - v.x;
+      const bdy = 520 - v.y;
+      const blen = Math.hypot(bdx, bdy) || 1;
+      const bx = v.x + (bdx / blen) * step;
+      const by = v.y + (bdy / blen) * step;
+      if (this.world.isPointOnIsland(bx, by) && !this.world.isPointInWesternWater(bx, by)) {
+        v.x = bx;
+        v.y = by;
+      } else {
+        // Try both perpendicular tangents and pick the dry one closer to the bridge
+        const t1x = v.x - ny * step;
+        const t1y = v.y + nx * step;
+        const t2x = v.x + ny * step;
+        const t2y = v.y - nx * step;
+        const ok1 = this.world.isPointOnIsland(t1x, t1y) && !this.world.isPointInWesternWater(t1x, t1y);
+        const ok2 = this.world.isPointOnIsland(t2x, t2y) && !this.world.isPointInWesternWater(t2x, t2y);
+        if (ok1 && (!ok2 || Math.hypot(t1x - 415, t1y - 520) <= Math.hypot(t2x - 415, t2y - 520))) {
+          v.x = t1x;
+          v.y = t1y;
+        } else if (ok2) {
+          v.x = t2x;
+          v.y = t2y;
+        }
+      }
+    } else {
+      // Gentle nudge inward if target is near ocean shore
+      const { cx, cy } = gameState.world.island;
+      const ix = cx - v.x;
+      const iy = cy - v.y;
+      const ilen = Math.hypot(ix, iy) || 1;
+      v.x += (ix / ilen) * speed * dt;
+      v.y += (iy / ilen) * speed * dt;
+    }
+
+    if (Math.abs(nx) > 0.1) {
+      v.facing = nx >= 0 ? 1 : -1;
+    }
+  }
+
+  _executeState(v, dt, isStorm = false) {
     // Re-target immediately if a tree/stone was grabbed, burned, or moved into water
     if (
       (v.state === VILLAGER_STATE.GATHER_WOOD || v.state === VILLAGER_STATE.GATHER_STONE) &&
@@ -962,42 +1301,71 @@ export class VillagerAISystem {
     const dist = Math.hypot(dx, dy);
 
     if (dist > ARRIVE_DIST) {
-      // Walk toward target (15% slower in Winter when far from house/campfire)
+      // Walk toward target (jog during Storm; 15% slower in Winter far from warmth)
       const isCold =
         gameState.season &&
         gameState.season.name === 'winter' &&
         !this._isNearWarmth(v.x, v.y);
-      const speed = isCold ? WALK_SPEED * 0.85 : WALK_SPEED;
-      const nx = dx / dist;
-      const ny = dy / dist;
-      const nextX = v.x + nx * speed * dt;
-      const nextY = v.y + ny * speed * dt;
-
-      if (this.world.isPointOnIsland(nextX, nextY)) {
-        v.x = nextX;
-        v.y = nextY;
-        // Gently wear grass into Desire Paths on frequent walkways
-        if (this.world.stampPath && Math.random() < dt * 2.2) {
-          this.world.stampPath(v.x, v.y);
-        }
-      } else {
-        // Gentle nudge inward if target is near shore
-        const { cx, cy } = gameState.world.island;
-        const ix = cx - v.x;
-        const iy = cy - v.y;
-        const ilen = Math.hypot(ix, iy) || 1;
-        v.x += (ix / ilen) * speed * dt;
-        v.y += (iy / ilen) * speed * dt;
-      }
-
-      if (Math.abs(nx) > 0.1) {
-        v.facing = nx >= 0 ? 1 : -1;
-      }
-      v.walkPhase += dt * (isCold ? 7.8 : 9.5);
+      const speed =
+        v.state === VILLAGER_STATE.SHELTER
+          ? WALK_SPEED * 1.28
+          : isCold
+            ? WALK_SPEED * 0.85
+            : WALK_SPEED;
+      this._moveTowardTarget(v, v.targetX, v.targetY, speed, dt);
+      v.walkPhase += dt * (v.state === VILLAGER_STATE.SHELTER ? 12.2 : isCold ? 7.8 : 9.5);
       return;
     }
 
     // Arrived at target — perform action!
+    // Storm Shelter calm-down (Good Wolf comfort boosts faith)
+    if (v.state === VILLAGER_STATE.SHELTER) {
+      const wolf = gameState.creature;
+      if (wolf && gameState.belief.alignment >= 15 && Math.hypot(v.x - wolf.x, v.y - wolf.y) <= 130) {
+        v.faith = Math.min(100, v.faith + dt * 3.0);
+        if (v.actionTimer >= 3.2) {
+          v.actionTimer = 0;
+          v.celebrateTimer = 0.9;
+          this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+          this._needPayload.villager = v;
+          this._needPayload.amount = 3;
+          eventBus.emit('villager:needMet', this._needPayload);
+        }
+      }
+      v.actionTimer += dt;
+      if (!isStorm) {
+        v.state = VILLAGER_STATE.IDLE;
+      }
+      return;
+    }
+
+    // Social chatting near Market / Plaza / Partner
+    if (v.state === VILLAGER_STATE.SOCIAL) {
+      if (v.socialPartnerId) {
+        const villagers = gameState.village.villagers;
+        for (let k = 0; k < villagers.length; k++) {
+          if (villagers[k].id === v.socialPartnerId) {
+            v.facing = villagers[k].x >= v.x ? 1 : -1;
+            break;
+          }
+        }
+      }
+      v.walkPhase += dt * 4.2;
+      v.actionTimer += dt;
+      if (v.actionTimer >= 4.0) {
+        v.actionTimer = 0;
+        v.socialCooldown = 26 + ((v.idNum || 1) % 5) * 3;
+        v.socialPartnerId = null;
+        v.faith = Math.min(100, v.faith + 6);
+        this.world.spawnSpark(v.x, v.y - 34, '#ffd1dc');
+        this._needPayload.villager = v;
+        this._needPayload.amount = 2;
+        eventBus.emit('villager:needMet', this._needPayload);
+        v.state = VILLAGER_STATE.IDLE;
+      }
+      return;
+    }
+
     // Evil Wolf nearby makes villagers work 25% faster out of fear; School boosts 18%
     const wolf = gameState.creature;
     const intimidated =
@@ -1171,23 +1539,19 @@ export class VillagerAISystem {
     const dy = v.targetY - v.y;
     const dist = Math.hypot(dx, dy);
     if (dist > 8) {
-      const nx = dx / dist;
-      const ny = dy / dist;
-      const nextX = v.x + nx * FLEE_SPEED * dt;
-      const nextY = v.y + ny * FLEE_SPEED * dt;
-      if (this.world.isPointOnIsland(nextX, nextY)) {
-        v.x = nextX;
-        v.y = nextY;
-      }
-      if (Math.abs(nx) > 0.1) v.facing = nx >= 0 ? 1 : -1;
+      this._moveTowardTarget(v, v.targetX, v.targetY, FLEE_SPEED, dt);
       v.walkPhase += dt * 15;
     }
   }
 
-  _updateNeedIcon(v) {
+  _updateNeedIcon(v, isStorm = false) {
     const s = gameState.season;
     if (v.state === VILLAGER_STATE.FLEE) {
       v.needIcon = 'scared';
+    } else if (v.state === VILLAGER_STATE.SHELTER && isStorm) {
+      v.needIcon = 'shelter';
+    } else if (v.state === VILLAGER_STATE.SOCIAL) {
+      v.needIcon = 'social';
     } else if (v.hunger >= 60) {
       v.needIcon = 'food';
     } else if (s && s.name === 'summer' && s.moisture < 0.4 && v.energy < 65) {
@@ -1215,23 +1579,41 @@ export class VillagerAISystem {
 
   _resolveVillagerSeparation() {
     const villagers = gameState.village.villagers;
+    const minSep = 24;
     for (let i = 0; i < villagers.length; i++) {
       const a = villagers[i];
       if (a.grabbed || a.z > 8) continue;
       for (let j = i + 1; j < villagers.length; j++) {
         const b = villagers[j];
         if (b.grabbed || b.z > 8) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy);
-        if (dist > 0.01 && dist < 18) {
-          const push = (18 - dist) * 0.35;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < minSep) {
+          let nx;
+          let ny;
+          if (dist <= 0.01) {
+            const ang = (i + j * 1.7) * GOLDEN_ANGLE;
+            nx = Math.cos(ang);
+            ny = Math.sin(ang);
+            dist = 0;
+          } else {
+            nx = dx / dist;
+            ny = dy / dist;
+          }
+          const push = Math.min(4.5, (minSep - dist) * 0.42);
+          const ax = a.x - nx * push;
+          const ay = a.y - ny * push;
+          const bx = b.x + nx * push;
+          const by = b.y + ny * push;
+          if (this.world.isPointOnIsland(ax, ay) && !this.world.isPointInWesternWater(ax, ay)) {
+            a.x = ax;
+            a.y = ay;
+          }
+          if (this.world.isPointOnIsland(bx, by) && !this.world.isPointInWesternWater(bx, by)) {
+            b.x = bx;
+            b.y = by;
+          }
         }
       }
     }
@@ -1388,6 +1770,23 @@ export class VillagerAISystem {
       ctx.fillRect(ix - 4, iy - 2, 8, 4);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(ix - 1, iy - 2, 2, 4);
+    } else if (icon === 'social') {
+      // Warm pink/gold pixel chat heart
+      ctx.fillStyle = '#ff80ab';
+      ctx.fillRect(ix - 4, iy - 3, 3, 3);
+      ctx.fillRect(ix + 1, iy - 3, 3, 3);
+      ctx.fillRect(ix - 4, iy - 1, 8, 2);
+      ctx.fillRect(ix - 2, iy + 1, 4, 2);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(ix - 1, iy + 3, 2, 1);
+    } else if (icon === 'shelter') {
+      // Pixel storm cloud + blue raindrop
+      ctx.fillStyle = '#90a4ae';
+      ctx.fillRect(ix - 5, iy - 3, 10, 4);
+      ctx.fillRect(ix - 3, iy - 5, 6, 2);
+      ctx.fillStyle = '#4fc3f7';
+      ctx.fillRect(ix - 3, iy + 2, 2, 2);
+      ctx.fillRect(ix + 1, iy + 2, 2, 2);
     } else if (icon === 'scared') {
       // Pixel red panic exclamation mark
       ctx.fillStyle = '#ff5252';

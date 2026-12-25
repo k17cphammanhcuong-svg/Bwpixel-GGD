@@ -290,10 +290,11 @@ export class MiracleSystem {
     this.belief = beliefSystem;
     this.templates = buildTemplates();
 
-    // Pre-allocated event payloads (zero GC in update loop)
+    // Pre-allocated event payloads & mini-miracle config (zero GC in update loop)
     this._castPayload = { type: null, x: 0, y: 0, radius: 120 };
     this._alignPayload = { delta: 0, reason: '' };
     this._fearBeliefPayload = { amount: 8 };
+    this._miniCfg = { cost: 0, color: '#4dd0e1', glow: '', radius: 80, duration: 4 };
   }
 
   init() {
@@ -396,32 +397,54 @@ export class MiracleSystem {
   }
 
   /**
-   * Autonomous mini-miracle cast by a trained White Wolf (0.55x radius, 0 player Mana).
+   * Autonomous mini-miracle cast by a trained White Wolf (scales with Wolf size, 0 player Mana).
+   * Reuses pre-allocated _miniCfg for zero GC allocations.
    */
-  castMiniMiracle(type, x, y) {
+  castMiniMiracle(type, x, y, scaleOverride) {
     const cfg = MIRACLE_CONFIG[type];
-    if (!cfg) return false;
-    const scale = BALANCE_CONFIG.WOLF_MINI_SCALE;
-    const miniCfg = {
-      cost: 0,
-      color: cfg.color,
-      glow: cfg.glow,
-      radius: Math.round(cfg.radius * scale),
-      duration: Math.max(0, cfg.duration * 0.6),
-    };
+    if (!cfg) return null;
+    const scale =
+      typeof scaleOverride === 'number' && Number.isFinite(scaleOverride) && scaleOverride > 0
+        ? Math.max(0.45, Math.min(0.95, scaleOverride))
+        : BALANCE_CONFIG.WOLF_MINI_SCALE;
+
+    const miniCfg = this._miniCfg;
+    miniCfg.cost = 0;
+    miniCfg.color = cfg.color;
+    miniCfg.glow = cfg.glow;
+    miniCfg.radius = Math.round(cfg.radius * scale);
+    miniCfg.duration = Math.max(0, cfg.duration * (0.55 + scale * 0.25));
 
     if (type === MIRACLE_TYPE.RAIN) {
-      this._castRain(x, y, miniCfg);
-    } else if (type === MIRACLE_TYPE.HEAL) {
+      this._castRain(x, y, miniCfg, true);
+      return 'rain';
+    }
+    if (type === MIRACLE_TYPE.HEAL) {
       this._castHeal(x, y, miniCfg, scale);
-    } else if (type === MIRACLE_TYPE.FOOD) {
-      gameState.village.food += 12;
+      return 'heal';
+    }
+    if (type === MIRACLE_TYPE.FOOD) {
+      const foodGain = Math.max(10, Math.round(22 * scale));
+      gameState.village.food += foodGain;
+      if (this.world.isPointOnIsland(x, y) && gameState.world.resources.length < 18) {
+        const foodRes = this.world.createResource('food', x, y);
+        foodRes.z = 22;
+        foodRes.vz = 55;
+        foodRes.scaleX = 0.82;
+        foodRes.scaleY = 1.2;
+        gameState.world.resources.push(foodRes);
+      }
       this.world.spawnSpark(x, y - 18, '#ffd54f');
       this.world.spawnDust(x, y, 5, '#ffe082');
-    } else if (type === MIRACLE_TYPE.FIRE) {
-      this._castFire(x, y, miniCfg);
+      this._alignPayload.delta = 3;
+      this._alignPayload.reason = 'wolf_mini_food';
+      eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+      return 'food';
     }
-    return true;
+    if (type === MIRACLE_TYPE.FIRE) {
+      return this._castFire(x, y, miniCfg, true);
+    }
+    return null;
   }
 
   _acquireZone() {
@@ -447,7 +470,7 @@ export class MiracleSystem {
     return this.world.isPointOnIsland(x, y);
   }
 
-  _castRain(x, y, cfg) {
+  _castRain(x, y, cfg, isMini = false) {
     // Extinguish any active fire zones within range!
     const zones = gameState.miracle.zones;
     for (let i = 0; i < zones.length; i++) {
@@ -462,7 +485,7 @@ export class MiracleSystem {
 
     // Restore soil moisture (clamped [0, 1]) and extinguish burning dry trees
     const s = gameState.season;
-    s.moisture = Math.max(0, Math.min(1, s.moisture + 0.38));
+    s.moisture = Math.max(0, Math.min(1, s.moisture + (isMini ? 0.24 : 0.38)));
     const savedTrees = this.world.extinguishTreesInRadius
       ? this.world.extinguishTreesInRadius(x, y, cfg.radius)
       : 0;
@@ -484,7 +507,7 @@ export class MiracleSystem {
     this.world.spawnSpark(x, y - 24, '#80f5ff');
 
     const isSummerBonus = s.name === 'summer' || savedTrees > 0 || wateredFarms > 0;
-    this._alignPayload.delta = isSummerBonus ? 10 : 6;
+    this._alignPayload.delta = isMini ? (isSummerBonus ? 5 : 3) : isSummerBonus ? 10 : 6;
     this._alignPayload.reason = isSummerBonus ? 'miracle_rain_summer' : 'miracle_rain';
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
 
@@ -502,7 +525,7 @@ export class MiracleSystem {
     }
   }
 
-  _castFire(x, y, cfg) {
+  _castFire(x, y, cfg, isMini = false) {
     // In Winter, casting Fire onto open ground creates a cozy Campfire (28s) instead of destruction
     if (gameState.season.name === 'winter' && this._isOpenGround(x, y)) {
       const zone = this._acquireZone();
@@ -521,7 +544,7 @@ export class MiracleSystem {
       }
       this.world.spawnSpark(x, y - 22, '#ffe082');
 
-      this._alignPayload.delta = 8;
+      this._alignPayload.delta = isMini ? 5 : 8;
       this._alignPayload.reason = 'winter_campfire';
       eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
 
@@ -554,11 +577,11 @@ export class MiracleSystem {
     this.world.spawnDust(x, y, 7, '#ffab91');
 
     // Fire shifts alignment Evil AND generates Belief from Dread/Fear
-    this._alignPayload.delta = -12;
-    this._alignPayload.reason = 'miracle_fire';
+    this._alignPayload.delta = isMini ? -5 : -12;
+    this._alignPayload.reason = isMini ? 'wolf_mini_fire' : 'miracle_fire';
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
 
-    this._fearBeliefPayload.amount = 8;
+    this._fearBeliefPayload.amount = isMini ? 5 : 8;
     eventBus.emit('MIRACLE_FEAR_BELIEF', this._fearBeliefPayload);
 
     return 'fire';
