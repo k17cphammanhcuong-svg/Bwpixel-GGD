@@ -31,8 +31,8 @@ const ACTION_KEYS = [
   CREATURE_ACTION.SCARE_VILLAGER,
 ];
 
-const FRAME_W = 384;
-const FRAME_H = 256;
+const SHEET_COLS = 8;
+const SHEET_ROWS = 7;
 const WALK_SPEED = 66;
 const MIN_WEIGHT = 5;
 const MAX_WEIGHT = 100;
@@ -170,8 +170,8 @@ export class CreatureAISystem {
     const next = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, c.growth + amount));
     if (next > c.growth + 0.0005) {
       c.growth = next;
-      c.renderW = Math.round(104 * c.growth);
-      c.renderH = Math.round(70 * c.growth);
+      c.renderW = Math.round(108 * c.growth);
+      c.renderH = Math.round(72 * c.growth);
       c.hitRadius = Math.round(36 * c.growth);
 
       // Biological form shift (strictly growth-driven, NO RPG Level/EXP!)
@@ -222,8 +222,8 @@ export class CreatureAISystem {
       scaleY: 1,
       growth: initialGrowth,
       mood: meta.mood,
-      renderW: Math.round(104 * initialGrowth),
-      renderH: Math.round(70 * initialGrowth),
+      renderW: Math.round(108 * initialGrowth),
+      renderH: Math.round(72 * initialGrowth),
       hitRadius: Math.round(36 * initialGrowth),
       grabbed: false,
       stamina: 85,
@@ -1245,10 +1245,19 @@ export class CreatureAISystem {
       this._setAnim(c, 0, 0, dt, fps);
     } else if (c.facingDir === 'up') {
       this._setAnim(c, 0, 4, dt, fps);
-    } else if (c.facingDir === 'right') {
-      this._setAnim(c, 1, 0, dt, fps);
     } else {
-      this._setAnim(c, 1, 4, dt, fps);
+      const colOffset = c.facingDir === 'right' ? 0 : 4;
+      if (c.wolfForm === 'fourLegged') {
+        // Cub Row 1 mixes side gallop [0,2] with 3/4 walk [1,3]; keep gaits pure so the head never teleports.
+        const isUrgent = c.phase === 'afraid' || c.phase === 'extinguish' || c.phase === 'follow_call';
+        c.animRow = 1;
+        c.animColOffset = colOffset;
+        c.animTimer += dt * (isUrgent ? fps * 1.1 : fps * 0.72);
+        const step = Math.floor(c.animTimer) % 2;
+        c.animFrame = isUrgent ? step * 2 : 1 + step * 2;
+      } else {
+        this._setAnim(c, 1, colOffset, dt, fps);
+      }
     }
   }
 
@@ -1319,36 +1328,45 @@ export class CreatureAISystem {
     ctx.scale(c.scaleX, c.scaleY);
 
     if (img && img.complete && img.naturalWidth > 0) {
-      const sx = (c.animColOffset + c.animFrame) * FRAME_W;
-      const sy = c.animRow * FRAME_H;
+      // Dynamic cell size prevents mis-cropping if a stale SW cache serves a different sheet resolution.
+      const cellW = img.naturalWidth / SHEET_COLS;
+      const cellH = img.naturalHeight / SHEET_ROWS;
+      const sx = Math.round((c.animColOffset + c.animFrame) * cellW);
+      const sy = Math.round(c.animRow * cellH);
+      const dstW = Math.round(c.renderW);
+      const dstH = Math.round(c.renderH);
+      // Both sheets have exact 13/256 (~5.1%) transparent foot padding below the paws.
+      const footPad = Math.round(dstH * (13 / 256));
+      const dstX = Math.round(-dstW * 0.5);
+      const dstY = Math.round(-dstH + footPad);
       ctx.drawImage(
         img,
         sx,
         sy,
-        FRAME_W,
-        FRAME_H,
-        -c.renderW * 0.5,
-        -c.renderH + 8 * g,
-        c.renderW,
-        c.renderH
+        Math.round(cellW),
+        Math.round(cellH),
+        dstX,
+        dstY,
+        dstW,
+        dstH
       );
 
       if (alignment >= 35) {
         ctx.fillStyle = 'rgba(255, 250, 195, 0.14)';
         ctx.beginPath();
-        ctx.arc(0, -c.renderH * 0.48, 28 * g, 0, Math.PI * 2);
+        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
       } else if (alignment <= -35) {
         ctx.fillStyle = 'rgba(220, 30, 60, 0.18)';
         ctx.beginPath();
-        ctx.arc(0, -c.renderH * 0.48, 28 * g, 0, Math.PI * 2);
+        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
         ctx.fill();
       }
     } else {
       ctx.fillStyle = '#e8f4f8';
-      ctx.fillRect(-18 * g, -46 * g, 36 * g, 36 * g);
+      ctx.fillRect(Math.round(-18 * g), Math.round(-46 * g), Math.round(36 * g), Math.round(36 * g));
       ctx.fillStyle = '#b0d8e8';
-      ctx.fillRect(-14 * g, -14 * g, 28 * g, 12 * g);
+      ctx.fillRect(Math.round(-14 * g), Math.round(-14 * g), Math.round(28 * g), Math.round(12 * g));
     }
 
     if (c.carryingKind) {
@@ -1373,18 +1391,20 @@ export class CreatureAISystem {
 
   _renderCreatureBadge(ctx, c, x, y) {
     let icon = null;
+    const hasBakedQuestion = c.animRow === 4 && c.animColOffset === 0;
+    const hasBakedSleepZ = c.animRow === 5 && c.animColOffset === 4;
     if (c.feedbackType === 'confused') {
-      icon = 'confused';
+      icon = hasBakedQuestion ? null : 'confused';
     } else if (c.phase === 'stunned' || c.feedbackType === 'slap') {
       icon = 'stun';
     } else if (c.phase === 'afraid' || c.feedbackType === 'afraid') {
       icon = 'scare_villager';
     } else if (c.phase === 'curious' || c.feedbackType === 'curious') {
-      icon = 'curious';
+      icon = hasBakedQuestion ? null : 'curious';
     } else if (c.phase === 'extinguish' || c.feedbackType === 'extinguish') {
       icon = 'extinguish';
     } else if (c.phase === 'sleep') {
-      icon = 'sleep';
+      icon = hasBakedSleepZ ? null : 'sleep';
     } else if (c.feedbackType === 'pet' || c.phase === 'eat_fed') {
       icon = 'heart';
     } else if (c.phase === 'perform' || c.phase === 'carry') {

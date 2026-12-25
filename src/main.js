@@ -31,8 +31,8 @@ const ASSET_MANIFEST = {
   wonder: './assets/island/wonder.png',
   villager_male: './assets/villager_male.png',
   villager_female: './assets/villager_female.png',
-  snow_wolf: './assets/snow_wolf_master_4frames.webp',
-  snow_wolf_cub: './assets/wolf_good_master_4frames_v2.webp',
+  snow_wolf: './assets/snow_wolf_master_4frames.webp?v=2',
+  snow_wolf_cub: './assets/wolf_good_master_4frames_v2.webp?v=2',
   kraken: './assets/kraken.webp',
 };
 
