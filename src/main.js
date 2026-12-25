@@ -1,3 +1,4 @@
+import { eventBus } from './core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from './core/gameState.js';
 import { InputController } from './core/input.js';
 import { AudioSystem } from './core/audio.js';
@@ -141,21 +142,126 @@ async function bootstrap() {
 
   await loadAssets(ASSET_MANIFEST);
 
+  const titleOverlay = document.getElementById('title-overlay');
+  const startBtn = document.getElementById('btn-start-game');
+  const newIslandBtn = document.getElementById('btn-new-island');
+
+  const hasSavedIsland = (() => {
+    try {
+      return typeof localStorage !== 'undefined' && Boolean(localStorage.getItem('bw2_pixel_village_save_v1'));
+    } catch {
+      return false;
+    }
+  })();
+
+  if (hasSavedIsland && startBtn) {
+    startBtn.textContent = 'Tiếp Tục';
+    if (newIslandBtn) newIslandBtn.hidden = false;
+  }
+
+  const syncBodyState = () => {
+    if (gameState.screen === 'title') {
+      document.body.dataset.state = 'title';
+      if (titleOverlay) titleOverlay.hidden = false;
+    } else {
+      document.body.dataset.state = gameState.paused ? 'paused' : 'playing';
+      if (titleOverlay) titleOverlay.hidden = true;
+    }
+  };
+
+  const startPlaying = () => {
+    if (gameState.screen === 'playing') return;
+    gameState.screen = 'playing';
+    gameState.paused = false;
+    syncBodyState();
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
+    inputController.resetOverview();
+    audioSystem.unlockAndStartAmbient();
+    eventBus.emit('game:started');
+  };
+
+  if (startBtn) {
+    startBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      startBtn.blur();
+      startPlaying();
+    });
+  }
+
+  if (newIslandBtn) {
+    newIslandBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      newIslandBtn.blur();
+      WorldSystem.clearAllSaves();
+      window.location.href = `${window.location.pathname}?autostart=1`;
+    });
+  }
+
+  const togglePause = () => {
+    if (gameState.screen === 'title') return;
+    gameState.paused = !gameState.paused;
+    syncBodyState();
+    if (gameState.paused) {
+      eventBus.emit('game:paused');
+    } else {
+      eventBus.emit('game:resumed');
+    }
+  };
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('autostart') === '1') {
+    gameState.screen = 'playing';
+  }
+
+  eventBus.on('game:start', startPlaying);
+  eventBus.on('input:togglePause', togglePause);
+  eventBus.on('game:togglePause', togglePause);
+  eventBus.on('input:focusShrine', () => {
+    const shrine = worldSystem.findBuildingByType('shrine');
+    const tx = shrine ? shrine.x : WORLD_WIDTH * 0.5;
+    const ty = shrine ? shrine.y : WORLD_HEIGHT * 0.5;
+    inputController.focusOn(tx, ty, 1.15);
+  });
+  eventBus.on('input:focusWolf', () => {
+    const c = gameState.creature;
+    if (c) inputController.focusOn(c.x, c.y, 1.32);
+  });
+  eventBus.on('game:saveNow', () => {
+    worldSystem.saveNow();
+  });
+  syncBodyState();
+
   let lastTime = performance.now();
 
   function frame(now) {
     const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
     lastTime = now;
-    gameState.time += dt;
 
-    // Update systems (zero allocations)
-    inputController.update(dt);
-    godHandSystem.update(dt);
-    villagerSystem.update(dt);
-    creatureSystem.update(dt);
-    miracleSystem.update(dt);
-    worldSystem.update(dt);
-    beliefSystem.update(dt);
+    if (!gameState.paused) {
+      gameState.time += dt;
+
+      if (gameState.screen === 'title') {
+        // Gentle scenic camera drift over the sunlit living island
+        const cam = gameState.camera;
+        cam.zoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.fitZoom * 1.12));
+        cam.targetZoom = cam.zoom;
+        cam.x = WORLD_WIDTH * 0.5 + Math.sin(gameState.time * 0.16) * 75;
+        cam.y = WORLD_HEIGHT * 0.5 + Math.cos(gameState.time * 0.12) * 32;
+      } else {
+        inputController.update(dt);
+        godHandSystem.update(dt);
+      }
+
+      // World, villagers, wolf, and ambient seasons stay alive on both Title and Playing!
+      villagerSystem.update(dt);
+      creatureSystem.update(dt);
+      miracleSystem.update(dt);
+      worldSystem.update(dt);
+      beliefSystem.update(dt);
+      audioSystem.update(dt);
+    }
     hudUI.update(dt);
 
     // Render world space using Camera Pan & Zoom transform
@@ -171,20 +277,29 @@ async function bootstrap() {
     ctx.fillStyle = '#195688';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
+    const trauma = cam.shakeTrauma || 0;
+    const shake = trauma * trauma;
+    const shakeX = shake > 0.001 ? Math.sin(now * 0.055) * 8 * shake : 0;
+    const shakeY = shake > 0.001 ? Math.cos(now * 0.071) * 6 * shake : 0;
+
     ctx.save();
     ctx.translate(Math.round(vp.width * 0.5), Math.round(vp.height * 0.5));
     ctx.scale(effScale, effScale);
-    ctx.translate(-Math.round(cam.x), -Math.round(cam.y));
+    ctx.translate(-Math.round(cam.x + shakeX), -Math.round(cam.y + shakeY));
     ctx.imageSmoothingEnabled = false;
 
     worldSystem.render(ctx);
-    miracleSystem.renderStroke(ctx);
-    godHandSystem.render(ctx);
+    if (gameState.screen === 'playing') {
+      miracleSystem.renderStroke(ctx);
+      godHandSystem.render(ctx);
+    }
     ctx.restore();
 
-    // Render minimalist HUD in screen space
-    ctx.imageSmoothingEnabled = false;
-    hudUI.render(ctx);
+    // Render minimalist HUD in screen space (hidden during Living World Title Screen)
+    if (gameState.screen === 'playing') {
+      ctx.imageSmoothingEnabled = false;
+      hudUI.render(ctx);
+    }
 
     requestAnimationFrame(frame);
   }
@@ -202,6 +317,7 @@ async function bootstrap() {
     miracleSystem,
     godHandSystem,
     hudUI,
+    startPlaying,
   };
 
   if ('serviceWorker' in navigator) {

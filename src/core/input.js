@@ -82,6 +82,7 @@ export class InputController {
     c.addEventListener('pointerleave', this._onPointerLeave);
     c.addEventListener('contextmenu', this._onContextMenu);
     c.addEventListener('touchmove', this._onTouchMove, { passive: false });
+    this._unsubResetCam = eventBus.on('input:resetCamera', () => this.resetOverview());
   }
 
   destroy() {
@@ -98,6 +99,10 @@ export class InputController {
     c.removeEventListener('pointerleave', this._onPointerLeave);
     c.removeEventListener('contextmenu', this._onContextMenu);
     c.removeEventListener('touchmove', this._onTouchMove);
+    if (this._unsubResetCam) {
+      this._unsubResetCam();
+      this._unsubResetCam = null;
+    }
   }
 
   _clampCamera() {
@@ -262,6 +267,44 @@ export class InputController {
   }
 
   _onKeyDown(e) {
+    if (gameState.screen === 'title') {
+      if ((e.code === 'Enter' || e.code === 'Space') && !e.repeat) {
+        e.preventDefault();
+        eventBus.emit('game:start');
+      }
+      return;
+    }
+    if (e.code === 'Escape') {
+      if (!e.repeat) eventBus.emit('input:escape');
+      return;
+    }
+    if (e.code === 'KeyP') {
+      if (!e.repeat) eventBus.emit('input:togglePause');
+      return;
+    }
+    if (e.code === 'KeyM') {
+      if (!e.repeat) eventBus.emit('input:toggleMute');
+      return;
+    }
+    if (e.code === 'KeyH') {
+      if (!e.repeat) eventBus.emit('input:toggleGuide');
+      return;
+    }
+    if (e.code === 'KeyR') {
+      this.resetOverview();
+      return;
+    }
+    if (gameState.paused) return;
+
+    if (e.code === 'Digit1') {
+      if (!e.repeat) eventBus.emit('input:focusShrine');
+      return;
+    }
+    if (e.code === 'Digit2') {
+      if (!e.repeat) eventBus.emit('input:focusWolf');
+      return;
+    }
+
     if (e.code === 'Space') {
       this._spaceDown = true;
     } else if (
@@ -269,8 +312,6 @@ export class InputController {
       e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight'
     ) {
       this._panKeys.add(e.code);
-    } else if (e.code === 'KeyR') {
-      this.resetOverview();
     }
   }
 
@@ -284,6 +325,7 @@ export class InputController {
 
   _onWheel(e) {
     e.preventDefault();
+    if (gameState.screen === 'title' || gameState.paused) return;
     const cam = gameState.camera;
     const vp = gameState.viewport;
     const rect = this.canvas.getBoundingClientRect();
@@ -348,6 +390,7 @@ export class InputController {
   }
 
   _onPointerDown(e) {
+    if (gameState.screen === 'title') return;
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;
@@ -364,8 +407,13 @@ export class InputController {
       if (this._touches.size > 2) return;
     }
 
-    // Check tiny HUD utility buttons ('?' / Mute) first
+    // Check HUD utility buttons ('?' / Mute / Pause / Pause Modal) first
     if ((e.pointerType !== 'mouse' || e.button === 0) && this._hudTapHandler && this._hudTapHandler(sx, sy)) {
+      e.preventDefault();
+      return;
+    }
+
+    if (gameState.paused) {
       e.preventDefault();
       return;
     }
@@ -433,6 +481,7 @@ export class InputController {
   }
 
   _onPointerMove(e) {
+    if (gameState.screen === 'title' || gameState.paused) return;
     const rect = this.canvas.getBoundingClientRect();
     const sx = e.clientX - rect.left;
     const sy = e.clientY - rect.top;

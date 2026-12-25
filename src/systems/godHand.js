@@ -1,5 +1,6 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState, HAND_STATE, MAX_STROKE_POINTS, BALANCE_CONFIG } from '../core/gameState.js';
+import { computeDropPreviewAction } from '../core/balance.js';
 import { MIRACLE_CONFIG } from './miracleSystem.js';
 
 /**
@@ -52,6 +53,25 @@ export class GodHandSystem {
     this._petPayload = { x: 0, y: 0 };
     this._slapPayload = { x: 0, y: 0, vx: 0, vy: 0 };
     this._callPayload = { x: 0, y: 0 };
+    this._dropPreview = {
+      active: false,
+      kind: null,
+      label: '',
+      color: '#ffe082',
+      targetX: 0,
+      targetY: 0,
+      radius: 36,
+    };
+    this._dropQuery = {
+      grabbedType: null,
+      grabbedKind: null,
+      x: 0,
+      y: 0,
+      buildings: null,
+      farms: null,
+      resources: null,
+      creature: null,
+    };
   }
 
   destroy() {
@@ -70,6 +90,8 @@ export class GodHandSystem {
       eventBus.on('input:up', (e) => this._handleUp(e)),
       eventBus.on('input:doubleTap', (e) => this._handleDoubleTap(e)),
       eventBus.on('input:cancel', () => this._handleCancel()),
+      eventBus.on('input:escape', () => this._handleEscape()),
+      eventBus.on('game:paused', () => this._handleCancel()),
       eventBus.on('input:leave', () => {
         if (gameState.godHand.state === HAND_STATE.IDLE) {
           gameState.godHand.visible = false;
@@ -79,6 +101,15 @@ export class GodHandSystem {
         this._resetCreatureGesture();
       }),
     ];
+  }
+
+  _handleEscape() {
+    const hand = gameState.godHand;
+    if (hand.chargedMiracle && this.miracle) {
+      this.miracle.cancelChargedMiracle();
+      return;
+    }
+    eventBus.emit('game:togglePause');
   }
 
   _handleDoubleTap(e) {
@@ -170,8 +201,12 @@ export class GodHandSystem {
     this._lastMoveT = e.time;
     this._resetCreatureGesture();
 
-    // 1. Right-click drag on PC always starts DrawMiracle anywhere on canvas
+    // 1. Right-click on PC: cancels charged miracle (with 100% Mana refund) or starts DrawMiracle
     if (e.button === 2 && this.miracle) {
+      if (hand.chargedMiracle) {
+        this.miracle.cancelChargedMiracle();
+        return;
+      }
       this._beginDrawMiracle(e.x, e.y);
       return;
     }
@@ -181,6 +216,8 @@ export class GodHandSystem {
       if (!this.world.isPointInInfluence(e.x, e.y)) {
         gameState.miracle.feedbackTimer = 0.45;
         gameState.miracle.feedbackColor = '#ef5350';
+        this.world.triggerInfluenceFlash();
+        this.world.spawnFloatingText('Ngoài vùng!', e.x, e.y - 24, '#ff8a80');
         this.world.spawnDust(e.x, e.y, 4, '#ef5350');
         return;
       }
@@ -204,7 +241,9 @@ export class GodHandSystem {
     if (target) {
       if (!this.world.isPointInInfluence(target.x, target.y)) {
         gameState.miracle.feedbackTimer = 0.4;
-        gameState.miracle.feedbackColor = '#90a4ae';
+        gameState.miracle.feedbackColor = '#ef5350';
+        this.world.triggerInfluenceFlash();
+        this.world.spawnFloatingText('Ngoài vùng!', target.x, target.y - 28, '#ff8a80');
         return;
       }
       const targetType = target.entityType === 'villager' ? 'villager' : 'resource';
@@ -291,7 +330,7 @@ export class GodHandSystem {
             eventBus.emit('CREATURE_SLAPPED', this._slapPayload);
             return;
           }
-        } else if (instSpeed > 15 && instSpeed < 440 && stepDist > 1.5) {
+        } else if (e.isDown && instSpeed > 15 && instSpeed < 460 && stepDist > 1.5) {
           this._slapDist = 0;
           const dir = dx > 2 ? 1 : dx < -2 ? -1 : 0;
           if (dir !== 0) {
@@ -302,7 +341,7 @@ export class GodHandSystem {
           }
           this._rubDist += stepDist;
 
-          if (this._rubReversals >= 1 && this._rubDist >= 46 && this._creatureCooldown <= 0) {
+          if (this._rubReversals >= 1 && this._rubDist >= 38 && this._creatureCooldown <= 0) {
             hand.state = HAND_STATE.PET;
             hand.petAnimTimer = PET_ANIM_DURATION;
             this._creatureCooldown = 0.85;
@@ -326,8 +365,14 @@ export class GodHandSystem {
         hand.hoveredId = hovered.id;
         hand.hoveredType = hovered.entityType === 'villager' ? 'villager' : 'resource';
       } else {
-        hand.hoveredId = null;
-        hand.hoveredType = null;
+        const bld = this.world.findBuildingAt ? this.world.findBuildingAt(e.x, e.y) : null;
+        if (bld) {
+          hand.hoveredId = bld.id;
+          hand.hoveredType = 'building';
+        } else {
+          hand.hoveredId = null;
+          hand.hoveredType = null;
+        }
       }
     }
   }
@@ -538,6 +583,70 @@ export class GodHandSystem {
       !isDrawing &&
       hand.hoveredType !== 'creature' &&
       !this.world.isPointInInfluence(hand.x, hand.y);
+
+    // Draw live drop-target ring & crisp action preview when holding a resource or villager
+    if (isGrabbing) {
+      const target = this._getGrabbedTarget();
+      if (target) {
+        const q = this._dropQuery;
+        q.grabbedType = hand.grabbedType;
+        q.grabbedKind = target.kind || null;
+        q.x = target.x;
+        q.y = target.y;
+        q.buildings = gameState.world.buildings;
+        q.farms = gameState.world.farms;
+        q.resources = gameState.world.resources;
+        q.creature = gameState.creature;
+        const preview = computeDropPreviewAction(q, this._dropPreview);
+
+        ctx.save();
+        // Ground landing reticle under the lifted target
+        ctx.strokeStyle = preview.active ? preview.color : 'rgba(255, 248, 220, 0.52)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.ellipse(Math.round(target.x), Math.round(target.y) + 2, 16, 8, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        if (preview.active) {
+          const pulse = 0.68 + Math.sin(gameState.time * 7.5) * 0.2;
+          ctx.globalAlpha = pulse;
+          ctx.strokeStyle = preview.color;
+          ctx.lineWidth = 2.5;
+          ctx.setLineDash([7, 5]);
+          ctx.lineDashOffset = -gameState.time * 22;
+          ctx.beginPath();
+          ctx.ellipse(
+            Math.round(preview.targetX),
+            Math.round(preview.targetY) + 3,
+            preview.radius,
+            preview.radius * 0.5,
+            0,
+            0,
+            Math.PI * 2
+          );
+          ctx.stroke();
+
+          // Compact pixel tag right above ground reticle
+          ctx.globalAlpha = 0.94;
+          ctx.setLineDash([]);
+          ctx.font = 'bold 11px monospace';
+          const tagW = Math.max(66, preview.label.length * 7 + 14);
+          const tagX = Math.round(target.x - tagW * 0.5);
+          const tagY = Math.round(target.y + 12);
+          ctx.fillStyle = 'rgba(10, 22, 36, 0.88)';
+          ctx.fillRect(tagX, tagY, tagW, 18);
+          ctx.strokeStyle = preview.color;
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(tagX + 0.5, tagY + 0.5, tagW - 1, 17);
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = preview.color;
+          ctx.fillText(preview.label, Math.round(target.x), tagY + 9);
+        }
+        ctx.restore();
+      }
+    }
 
     // Draw Miracle targeting rune circle on the ground so player sees exact radius before casting
     if (chargedCfg) {

@@ -1,5 +1,6 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT, BALANCE_CONFIG } from '../core/gameState.js';
+import { getCreatureActionLabel, computeLandmarkBonuses } from '../core/balance.js';
 
 /**
  * Creature AI System — White Wolf (Milestone 8 — v0.8 Visual & AI).
@@ -495,6 +496,14 @@ export class CreatureAISystem {
 
         this.world.spawnHeart(c.x, c.y - c.renderH);
         this.world.spawnSpark(c.x + 12, c.y - c.renderH + 8, '#ffe885');
+        if (this.world.spawnFloatingText) {
+          this.world.spawnFloatingText(
+            wasStealHesitate ? 'Ngoan lắm!' : 'Ngon quá!',
+            c.x,
+            c.y - c.renderH - 14,
+            '#ff80ab'
+          );
+        }
         this._emitAlignment(wasStealHesitate ? 5 : 4, wasStealHesitate ? 'teach_feed_steal' : 'feed_creature');
       }
       return;
@@ -715,7 +724,8 @@ export class CreatureAISystem {
 
   _applyLearning(c, action, baseDelta, forceFullDecay = false) {
     const decay = forceFullDecay ? 1.0 : Math.max(0, Math.min(1, c.lastActionTimer / MEMORY_WINDOW));
-    let delta = Math.round(baseDelta * decay);
+    const schoolMult = computeLandmarkBonuses(gameState.world.buildings).wolfLearnMult;
+    let delta = Math.round(baseDelta * decay * schoolMult);
     if (delta === 0) {
       delta = baseDelta > 0 ? 1 : -1;
     }
@@ -727,6 +737,15 @@ export class CreatureAISystem {
 
     c.learnSign = delta > 0 ? '+' : '-';
     c.learnSignTimer = 1.6;
+    if (this.world.spawnFloatingText) {
+      const verb = delta > 0 ? 'Học' : 'Bỏ';
+      this.world.spawnFloatingText(
+        `${verb}: ${getCreatureActionLabel(action)}`,
+        c.x,
+        c.y - c.renderH - 18,
+        delta > 0 ? '#b9f6ca' : '#ff8a80'
+      );
+    }
 
     this._learnedPayload.action = action;
     this._learnedPayload.delta = delta;
@@ -1764,6 +1783,9 @@ export class CreatureAISystem {
         if (saved > 0) {
           this.world.spawnSpark(burning.x, burning.y - 28, '#80f5ff');
           this.world.spawnDust(burning.x, burning.y - 10, 6, '#e0f7fa');
+          if (this.world.spawnFloatingText) {
+            this.world.spawnFloatingText('Sói chữa cháy!', burning.x, burning.y - 42, '#80f5ff');
+          }
           this._boostNearbyVillagerFaith(burning.x, burning.y, 180, 12);
           this._emitAlignment(5, 'wolf_extinguish_fire');
           this._shiftWolfTrust(10);

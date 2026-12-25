@@ -1,11 +1,12 @@
 import { eventBus } from './eventBus.js';
+import { gameState } from './gameState.js';
 
 /**
  * Lightweight 8-bit Procedural Audio Engine (Web Audio API).
  * - Uses a SINGLE AudioContext lazily created & resumed on the first user gesture
  *   (required for iOS Safari / Chrome mobile autoplay policy).
  * - Uses ONE reusable white-noise AudioBuffer with BiquadFilterNode sweeps for
- *   authentic rain, fire, splash, roar, and thunder textures (zero buffer churn).
+ *   authentic rain, fire, splash, roar, thunder, and gentle coastal wave textures.
  * - Melodic SFX are tuned to C Major (C4/E4/G4/C5/E5/G5/A5/C6) so chimes harmonize.
  * - Subscribes to eventBus events with full destroy() cleanup and node disconnects.
  */
@@ -30,6 +31,12 @@ export class AudioSystem {
     this.ctx = null;
     this.muted = false;
     this._noiseBuffer = null;
+    this._ambientSource = null;
+    this._ambientFilter = null;
+    this._ambientGain = null;
+    this._ambientPhase = 0;
+    this._ambientModTimer = 0;
+    this._chimeTimer = 14;
     this._lastHarvestAt = 0;
     this._unsubs = [];
     this._unlock = this._unlock.bind(this);
@@ -82,18 +89,21 @@ export class AudioSystem {
         else if (p.type === 'food') this.playChime(NOTE.E5, NOTE.G5);
         else if (p.type === 'heal') this.playHeal();
       }),
-      eventBus.on('MIRACLE_HEAL', () => this.playHeal()),
       eventBus.on('GODHAND_CALL_WOLF', () => this.playCallWolf()),
       eventBus.on('WORLD_THUNDER', () => this.playThunder()),
       eventBus.on('WORLD_BOAT_BELL', () => this.playBoatBell()),
       eventBus.on('CAMPFIRE_CREATED', () => this.playChime(NOTE.G4, NOTE.D5)),
       eventBus.on('SEASON_CHANGED', () => this.playSoftPing(NOTE.C5)),
+      eventBus.on('WORLD_WONDER_COMPLETED', () => this.playWonderFanfare()),
+      eventBus.on('game:paused', () => this._syncAmbientGain(true)),
+      eventBus.on('game:resumed', () => this._syncAmbientGain(false)),
     ];
   }
 
   destroy() {
     window.removeEventListener('pointerdown', this._unlock);
     window.removeEventListener('keydown', this._unlock);
+    this._stopAmbient();
     for (let i = 0; i < this._unsubs.length; i++) {
       this._unsubs[i]();
     }
@@ -102,7 +112,122 @@ export class AudioSystem {
 
   toggleMute() {
     this.muted = !this.muted;
+    this._syncAmbientGain(this.muted || gameState.paused);
     return this.muted;
+  }
+
+  unlockAndStartAmbient() {
+    this._unlock();
+    this._ensureAmbient();
+    this._syncAmbientGain(this.muted || gameState.paused);
+  }
+
+  _stopAmbient() {
+    if (this._ambientSource) {
+      try {
+        this._ambientSource.stop();
+        this._ambientSource.disconnect();
+      } catch {
+        // Ignore already stopped
+      }
+      this._ambientSource = null;
+    }
+    if (this._ambientFilter) {
+      try {
+        this._ambientFilter.disconnect();
+      } catch {
+        // Ignore
+      }
+      this._ambientFilter = null;
+    }
+    if (this._ambientGain) {
+      try {
+        this._ambientGain.disconnect();
+      } catch {
+        // Ignore
+      }
+      this._ambientGain = null;
+    }
+  }
+
+  _ensureAmbient() {
+    if (!this.ctx || this._ambientSource) return;
+    this._ensureNoiseBuffer();
+    if (!this._noiseBuffer) return;
+
+    try {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this._noiseBuffer;
+      src.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(300, this.ctx.currentTime);
+      filter.Q.setValueAtTime(0.7, this.ctx.currentTime);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, this.ctx.currentTime);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      src.start();
+
+      this._ambientSource = src;
+      this._ambientFilter = filter;
+      this._ambientGain = gain;
+    } catch {
+      // Ignore if AudioContext cannot start yet
+    }
+  }
+
+  _syncAmbientGain(silent) {
+    if (!this.ctx || !this._ambientGain) return;
+    const now = this.ctx.currentTime;
+    const target = silent ? 0.0001 : 0.014;
+    this._ambientGain.gain.cancelScheduledValues(now);
+    this._ambientGain.gain.setTargetAtTime(target, now, 0.25);
+  }
+
+  update(dt) {
+    if (!this._canPlay() || gameState.screen !== 'playing' || gameState.paused) return;
+    if (!this._ambientSource) {
+      this._ensureAmbient();
+    }
+    if (this._ambientFilter && this._ambientGain) {
+      this._ambientPhase += dt * 0.95;
+      this._ambientModTimer -= dt;
+      if (this._ambientModTimer <= 0) {
+        this._ambientModTimer = 0.3;
+        const swell = 0.5 + 0.5 * Math.sin(this._ambientPhase);
+        const isStorm =
+          gameState.world.event &&
+          gameState.world.event.type === 'storm' &&
+          gameState.world.event.phase !== 'calm';
+        const baseFreq = isStorm ? 360 : 210;
+        const spanFreq = isStorm ? 320 : 170;
+        const baseVol = isStorm ? 0.022 : 0.011;
+        const now = this.ctx.currentTime;
+        this._ambientFilter.frequency.cancelScheduledValues(now);
+        this._ambientFilter.frequency.setTargetAtTime(baseFreq + swell * spanFreq, now, 0.32);
+        this._ambientGain.gain.cancelScheduledValues(now);
+        this._ambientGain.gain.setTargetAtTime(baseVol + swell * 0.007, now, 0.32);
+      }
+    }
+
+    // Rare peaceful pentatonic wind-chime sparkle on calm sunny island moments
+    this._chimeTimer -= dt;
+    if (this._chimeTimer <= 0) {
+      this._chimeTimer = 18 + Math.random() * 14;
+      const isStorm = gameState.world.event && gameState.world.event.type === 'storm' && gameState.world.event.phase !== 'calm';
+      if (!isStorm && gameState.belief.alignment >= -25) {
+        const notes = [NOTE.C5, NOTE.D5, NOTE.E5, NOTE.G5, NOTE.A5];
+        const f1 = notes[Math.floor(Math.random() * notes.length)];
+        const f2 = notes[Math.floor(Math.random() * notes.length)];
+        this._tone('sine', f1, f1 * 1.01, 0.28, 0.015, 0);
+        this._tone('sine', f2, f2 * 1.01, 0.34, 0.013, 0.18);
+      }
+    }
   }
 
   _unlock() {
@@ -119,6 +244,10 @@ export class AudioSystem {
       this.ctx.resume().catch(() => {});
     }
     this._ensureNoiseBuffer();
+    if (gameState.screen === 'playing') {
+      this._ensureAmbient();
+      this._syncAmbientGain(this.muted || gameState.paused);
+    }
   }
 
   _ensureNoiseBuffer() {
@@ -286,5 +415,13 @@ export class AudioSystem {
     this._tone('triangle', NOTE.C5, NOTE.C5, 0.12, 0.065, 0);
     this._tone('triangle', NOTE.E5, NOTE.E5, 0.12, 0.065, 0.1);
     this._tone('triangle', NOTE.G5, NOTE.C6, 0.26, 0.075, 0.2);
+  }
+
+  playWonderFanfare() {
+    this._tone('triangle', NOTE.C5, NOTE.C5, 0.16, 0.07, 0);
+    this._tone('triangle', NOTE.E5, NOTE.E5, 0.16, 0.07, 0.12);
+    this._tone('triangle', NOTE.G5, NOTE.G5, 0.18, 0.075, 0.24);
+    this._tone('triangle', NOTE.A5, NOTE.A5, 0.18, 0.07, 0.38);
+    this._tone('sine', NOTE.C6, NOTE.C6 * 1.02, 0.42, 0.08, 0.52);
   }
 }

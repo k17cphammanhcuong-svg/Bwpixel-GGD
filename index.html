@@ -43,6 +43,126 @@
       cursor: none;
     }
 
+    body[data-state="title"] #game-canvas,
+    body[data-state="paused"] #game-canvas {
+      cursor: default;
+    }
+
+    #title-overlay {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      padding: max(22px, env(safe-area-inset-top)) 16px max(22px, env(safe-area-inset-bottom));
+      pointer-events: none;
+      z-index: 20;
+      background: linear-gradient(
+        180deg,
+        rgba(8, 22, 38, 0.72) 0%,
+        rgba(8, 22, 38, 0.12) 28%,
+        rgba(8, 22, 38, 0.0) 52%,
+        rgba(8, 22, 38, 0.18) 72%,
+        rgba(8, 22, 38, 0.78) 100%
+      );
+    }
+
+    #title-overlay[hidden] {
+      display: none;
+    }
+
+    .title-lockup {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      text-align: center;
+      max-width: 92vw;
+    }
+
+    .title-emblem {
+      width: min(360px, 86vw);
+      height: auto;
+    }
+
+    .title-subtitle {
+      font: bold 12px/1.4 monospace;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: #e6f7ff;
+      text-shadow:
+        0 2px 4px rgba(5, 14, 24, 0.98),
+        1px 0 0 rgba(5, 14, 24, 0.92),
+        -1px 0 0 rgba(5, 14, 24, 0.92),
+        0 -1px 0 rgba(5, 14, 24, 0.92);
+    }
+
+    .title-footer {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      pointer-events: auto;
+      max-width: 92vw;
+    }
+
+    .title-actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .pixel-btn {
+      font: bold 14px/1 monospace;
+      letter-spacing: 0.06em;
+      padding: 13px 28px;
+      border: 2px solid #ffe082;
+      background: #14364d;
+      color: #fff8e1;
+      cursor: pointer;
+      box-shadow:
+        inset 2px 2px 0 rgba(255, 248, 224, 0.28),
+        inset -2px -2px 0 rgba(5, 14, 24, 0.55),
+        0 4px 0 #071019,
+        0 8px 18px rgba(4, 10, 18, 0.55);
+      transition: transform 0.08s ease, background-color 0.12s ease;
+    }
+
+    .pixel-btn:hover {
+      background: #1b4b6b;
+      transform: translateY(-1px);
+    }
+
+    .pixel-btn:active {
+      transform: translateY(2px);
+      box-shadow:
+        inset 2px 2px 0 rgba(5, 14, 24, 0.55),
+        0 2px 0 #071019;
+    }
+
+    .pixel-btn-secondary {
+      font-size: 12px;
+      padding: 12px 18px;
+      border-color: rgba(176, 212, 232, 0.72);
+      background: rgba(13, 27, 42, 0.88);
+      color: #cfd8dc;
+    }
+
+    .pixel-btn-secondary:hover {
+      background: rgba(24, 48, 70, 0.94);
+      color: #ffffff;
+    }
+
+    .title-hint {
+      font: 11px/1.4 monospace;
+      color: rgba(224, 242, 254, 0.88);
+      text-shadow: 0 1px 3px rgba(4, 10, 18, 0.95);
+      text-align: center;
+    }
+
     #rotate-hint {
       display: none;
       position: fixed;
@@ -59,15 +179,58 @@
       z-index: 10;
     }
 
+    body[data-state="title"] #rotate-hint {
+      display: none !important;
+    }
+
     @media (max-width: 600px) and (orientation: portrait) {
       #rotate-hint {
         display: block;
       }
+      .title-hint {
+        font-size: 10px;
+      }
     }
   </style>
 </head>
-<body>
+<body data-state="title">
   <canvas id="game-canvas" aria-label="BW2-Pixel God Game Canvas"></canvas>
+
+  <section id="title-overlay" aria-label="Màn hình chính BW2-Pixel">
+    <div class="title-lockup">
+      <svg class="title-emblem" viewBox="0 0 360 96" role="img" aria-label="BW2-Pixel Đảo Thần Sói Trắng">
+        <!-- Recessed pixel plaque -->
+        <rect x="6" y="10" width="348" height="76" fill="#071019" />
+        <rect x="8" y="12" width="344" height="72" fill="#0d1e30" stroke="#ffe082" stroke-width="2" />
+        <rect x="12" y="16" width="336" height="64" fill="none" stroke="rgba(128,245,255,0.32)" stroke-width="1" />
+        <!-- Brass corner rivets -->
+        <rect x="12" y="16" width="4" height="4" fill="#d4a857" />
+        <rect x="344" y="16" width="4" height="4" fill="#d4a857" />
+        <rect x="12" y="76" width="4" height="4" fill="#d4a857" />
+        <rect x="344" y="76" width="4" height="4" fill="#d4a857" />
+        <!-- Left Shrine Crystal crest -->
+        <polygon points="38,24 48,42 38,66 28,42" fill="#4dd0e1" />
+        <polygon points="38,28 43,42 38,56 33,42" fill="#e0ffff" />
+        <!-- Right White Wolf silhouette crest -->
+        <polygon points="312,62 316,38 321,28 326,38 331,28 334,42 329,62" fill="#eceff1" />
+        <rect x="319" y="44" width="3" height="3" fill="#4dd0e1" />
+        <rect x="326" y="44" width="3" height="3" fill="#4dd0e1" />
+        <!-- Title Display Text -->
+        <text x="180" y="49" text-anchor="middle" fill="#ffe885" font-family="monospace" font-weight="bold" font-size="30" letter-spacing="3" stroke="#071019" stroke-width="4" paint-order="stroke fill">BW2-PIXEL</text>
+        <text x="180" y="71" text-anchor="middle" fill="#b3e5fc" font-family="monospace" font-weight="bold" font-size="11" letter-spacing="2">ĐẢO THẦN SÓI TRẮNG</text>
+      </svg>
+      <p class="title-subtitle">Bàn Tay Thần • Dân Làng Tự Chủ • Thần Thú Học Hành Vi</p>
+    </div>
+
+    <div class="title-footer">
+      <div class="title-actions">
+        <button id="btn-start-game" type="button" class="pixel-btn" data-start="true">Chơi Ngay</button>
+        <button id="btn-new-island" type="button" class="pixel-btn pixel-btn-secondary" hidden>Đảo Mới</button>
+      </div>
+      <div class="title-hint">Kéo thả tài nguyên · Giữ chuột vẽ Phép · [1] Đền Thờ · [2] Sói Trắng · [P] Tạm dừng</div>
+    </div>
+  </section>
+
   <div id="rotate-hint">Xoay ngang điện thoại để chơi rộng hơn</div>
   <script type="module" src="./src/main.js"></script>
 </body>

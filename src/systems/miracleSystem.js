@@ -21,11 +21,12 @@ export const MIRACLE_TYPE = Object.freeze({
 });
 
 export const MIRACLE_CONFIG = Object.freeze({
-  rain: { cost: 15, color: '#4dd0e1', glow: 'rgba(77, 208, 225, 0.35)', radius: 135, duration: 6.5 },
-  fire: { cost: 20, color: '#ff7043', glow: 'rgba(255, 112, 67, 0.38)', radius: 105, duration: 6.0 },
-  food: { cost: 18, color: '#ffd54f', glow: 'rgba(255, 213, 79, 0.38)', radius: 120, duration: 0 },
+  rain: { cost: 15, label: 'Mưa', color: '#4dd0e1', glow: 'rgba(77, 208, 225, 0.35)', radius: 135, duration: 6.5 },
+  fire: { cost: 20, label: 'Lửa', color: '#ff7043', glow: 'rgba(255, 112, 67, 0.38)', radius: 105, duration: 6.0 },
+  food: { cost: 18, label: 'Thức ăn', color: '#ffd54f', glow: 'rgba(255, 213, 79, 0.38)', radius: 120, duration: 0 },
   heal: {
     cost: BALANCE_CONFIG.MIRACLE_HEAL_COST,
+    label: 'Chữa lành',
     color: '#69f0ae',
     glow: 'rgba(105, 240, 174, 0.36)',
     radius: BALANCE_CONFIG.MIRACLE_HEAL_RADIUS,
@@ -350,10 +351,18 @@ export class MiracleSystem {
     if (!cfg) return null;
 
     if (!this.belief.spendMana(cfg.cost)) {
-      // Insufficient Mana feedback puff
+      // Insufficient Mana feedback puff + floating callout
       m.feedbackTimer = 0.55;
       m.feedbackColor = '#ef5350';
       this.world.spawnDust(gameState.godHand.x, gameState.godHand.y, 6, '#ef5350');
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText(
+          `Thiếu Mana (${cfg.cost})`,
+          gameState.godHand.x,
+          gameState.godHand.y - 26,
+          '#ff8a80'
+        );
+      }
       return null;
     }
 
@@ -364,7 +373,39 @@ export class MiracleSystem {
 
     this.world.spawnSpark(gameState.godHand.x, gameState.godHand.y - 12, cfg.color);
     this.world.spawnSpark(gameState.godHand.x + 12, gameState.godHand.y - 6, '#ffffff');
+    if (this.world.spawnFloatingText) {
+      this.world.spawnFloatingText(
+        `${cfg.label}!`,
+        gameState.godHand.x,
+        gameState.godHand.y - 28,
+        cfg.color
+      );
+    }
     return result.name;
+  }
+
+  /**
+   * Cancels the currently charged Miracle in the God Hand and refunds 100% of its Mana.
+   */
+  cancelChargedMiracle() {
+    const hand = gameState.godHand;
+    const type = hand.chargedMiracle;
+    if (!type) return false;
+    const cfg = MIRACLE_CONFIG[type];
+    hand.chargedMiracle = null;
+    if (cfg && this.belief && this.belief.refundMana) {
+      this.belief.refundMana(cfg.cost);
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText(
+          `Hủy phép (+${cfg.cost})`,
+          hand.x,
+          hand.y - 26,
+          '#b0bec5'
+        );
+      }
+    }
+    this.world.spawnDust(hand.x, hand.y - 8, 5, '#cfd8dc');
+    return true;
   }
 
   /**
@@ -567,7 +608,7 @@ export class MiracleSystem {
     zone.tickTimer = 1.0;
     zone.effectTimer = 0;
 
-    // Immediate fiery impact burst
+    // Immediate fiery impact burst + subtle impact camera shake
     for (let i = 0; i < 8; i++) {
       this.world.spawnFlame(
         x + (Math.random() - 0.5) * 48,
@@ -575,6 +616,12 @@ export class MiracleSystem {
       );
     }
     this.world.spawnDust(x, y, 7, '#ffab91');
+    if (this.world.addCameraTrauma) {
+      this.world.addCameraTrauma(isMini ? 0.22 : 0.42);
+    }
+
+    // Immediately ignite any mature trees right in the Fire impact zone
+    this._tickFireScorch(zone);
 
     // Fire shifts alignment Evil AND generates Belief from Dread/Fear
     this._alignPayload.delta = isMini ? -5 : -12;
@@ -766,10 +813,24 @@ export class MiracleSystem {
     const resources = gameState.world.resources;
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      if (r.kind === 'wood' && Math.hypot(r.x - z.x, r.y - z.y) <= z.radius) {
+      if (
+        r.kind === 'wood' &&
+        r.stage !== 'stump' &&
+        !r.grabbed &&
+        Math.hypot(r.x - z.x, r.y - z.y) <= z.radius
+      ) {
+        r.burning = true;
         r.scaleX = 0.9;
         r.scaleY = 1.1;
         this.world.spawnFlame(r.x, r.y - 24);
+      }
+    }
+    // Scorch unwatered farms inside Fire radius slightly
+    const farms = gameState.world.farms;
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (f.wateredTimer <= 0 && Math.hypot(f.x - z.x, f.y - z.y) <= z.radius + 24) {
+        f.growth = Math.max(0.08, f.growth - 0.14);
       }
     }
   }
@@ -855,13 +916,24 @@ export class MiracleSystem {
     if (len < 2) return;
 
     const pts = m.stroke;
+    const align = gameState.belief.alignment || 0;
+    const outerGlow =
+      align >= 25
+        ? 'rgba(255, 232, 130, 0.34)'
+        : align <= -25
+          ? 'rgba(255, 92, 118, 0.36)'
+          : 'rgba(128, 245, 255, 0.36)';
+    const sparkColor = align >= 25 ? '#ffe082' : align <= -25 ? '#ff8a80' : '#80f5ff';
+    const coreColor = align <= -25 ? '#ffe0b2' : '#fffde7';
+    const t = gameState.time;
+
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Outer soft magic glow
-    ctx.strokeStyle = 'rgba(128, 245, 255, 0.35)';
-    ctx.lineWidth = 10;
+    // Wide mystical outer aura
+    ctx.strokeStyle = outerGlow;
+    ctx.lineWidth = 12;
     ctx.beginPath();
     ctx.moveTo(pts[0].x, pts[0].y);
     for (let i = 1; i < len; i++) {
@@ -869,16 +941,37 @@ export class MiracleSystem {
     }
     ctx.stroke();
 
-    // Inner crisp pixel-bright core
-    ctx.strokeStyle = '#fff9c4';
-    ctx.lineWidth = 3;
+    // Mid bright ribbon
+    ctx.strokeStyle = sparkColor;
+    ctx.globalAlpha = 0.72;
+    ctx.lineWidth = 5;
     ctx.stroke();
 
-    // Sparkle pixels along the stroke
-    ctx.fillStyle = '#80f5ff';
+    // Inner crisp pixel-bright core
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = coreColor;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    // Twinkling pixel stars along the drawn path
+    ctx.fillStyle = sparkColor;
     for (let i = 0; i < len; i += 4) {
-      ctx.fillRect(Math.round(pts[i].x - 2), Math.round(pts[i].y - 2), 4, 4);
+      const px = Math.round(pts[i].x);
+      const py = Math.round(pts[i].y);
+      const pulse = Math.sin(t * 14 + i) > 0 ? 1 : 0;
+      ctx.fillRect(px - 2 - pulse, py - 1, 4 + pulse * 2, 2);
+      ctx.fillRect(px - 1, py - 2 - pulse, 2, 4 + pulse * 2);
     }
+
+    // Glowing brush tip orb at the active end of the stroke
+    const tip = pts[len - 1];
+    ctx.fillStyle = outerGlow;
+    ctx.beginPath();
+    ctx.arc(tip.x, tip.y, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(Math.round(tip.x - 2), Math.round(tip.y - 2), 4, 4);
+
     ctx.restore();
   }
 }

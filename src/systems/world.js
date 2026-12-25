@@ -9,6 +9,13 @@ import {
   SEASON_PARTICLE_POOL_SIZE,
   BALANCE_CONFIG,
 } from '../core/gameState.js';
+import {
+  isPointInInfluenceEllipse,
+  isPointInsideAnyFarm,
+  getInfluenceRingColors,
+  computeLandmarkBonuses,
+  INFLUENCE_ASPECT_Y,
+} from '../core/balance.js';
 
 /**
  * World System (Milestone 10 — v1.0).
@@ -117,6 +124,7 @@ export class WorldSystem {
     this._splashPayload = { resource: null };
     this._seasonPayload = { index: 0, name: 'spring', year: 1, moisture: 0.7 };
     this._passiveBeliefPayload = { villager: null, amount: 2 };
+    this._eventPhasePayload = { type: 'none', phase: 'calm' };
 
     // Pre-allocated 7-point jagged lightning bolt buffer (ported from RPG proton_lightning.js)
     this._boltPts = [
@@ -133,6 +141,7 @@ export class WorldSystem {
     this._expansionTimer = 12;
     this._windmillTimer = 8;
     this._altarTimer = 10;
+    this._mineTimer = 11;
     this._pathStampCtx = null;
 
     // Pre-allocated soft cloud shadows drifting slowly across the island (zero GC)
@@ -417,6 +426,35 @@ export class WorldSystem {
     }
   }
 
+  saveNow() {
+    this._saveVillage();
+    this._saveSeason();
+    if (this._creatureRenderer && typeof this._creatureRenderer._saveWeights === 'function' && gameState.creature) {
+      this._creatureRenderer._saveWeights(gameState.creature.weights);
+      if (typeof this._creatureRenderer._saveMeta === 'function') {
+        this._creatureRenderer._saveMeta(gameState.creature);
+      }
+    }
+  }
+
+  findBuildingAt(x, y) {
+    const buildings = gameState.world.buildings;
+    let best = null;
+    let bestD = Infinity;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      const hitR = Math.max(30, (b.radius || 34) * 1.15);
+      const dx = x - b.x;
+      const dy = y - (b.y - (b.renderH || 70) * 0.32);
+      const d = Math.hypot(dx, dy);
+      if (d <= hitR && d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
   static clearAllSaves() {
     try {
       if (typeof localStorage === 'undefined') return;
@@ -487,6 +525,27 @@ export class WorldSystem {
         if (!target) return;
         if (payload.speed > 260) {
           this.spawnDust(target.x, target.y, 4, '#ffffff');
+        }
+      }),
+      eventBus.on('village:buildingCompleted', (payload) => {
+        const b = payload && payload.building;
+        if (!b) return;
+        this._recomputeHousingCap();
+        this._saveVillage();
+        if (b.type === 'wonder') {
+          this.addCameraTrauma(0.28);
+          for (let i = 0; i < 10; i++) {
+            const ang = (i / 10) * Math.PI * 2;
+            this.spawnSpark(
+              b.x + Math.cos(ang) * 44,
+              b.y - 36 + Math.sin(ang) * 24,
+              i % 2 === 0 ? '#ffe885' : '#80f5ff'
+            );
+          }
+          this.spawnFloatingText('Kỳ Quan Hoàn Thành!', b.x, b.y - b.renderH - 22, '#ffe885');
+          this._passiveBeliefPayload.amount = 60;
+          eventBus.emit('villager:pray', this._passiveBeliefPayload);
+          eventBus.emit('WORLD_WONDER_COMPLETED', { building: b });
         }
       })
     );
@@ -576,11 +635,7 @@ export class WorldSystem {
     const shrine = this.findBuildingByType('shrine');
     const cx = shrine ? shrine.x : gameState.world.island.cx;
     const cy = shrine ? shrine.y : gameState.world.island.cy;
-    const rx = (gameState.belief.influenceRadius || 165) + 14;
-    const ry = rx * 0.62;
-    const dx = (x - cx) / rx;
-    const dy = (y - cy) / ry;
-    return dx * dx + dy * dy <= 1.0;
+    return isPointInInfluenceEllipse(x, y, cx, cy, gameState.belief.influenceRadius, 14);
   }
 
   _buildTerrainCache() {
@@ -1254,6 +1309,7 @@ export class WorldSystem {
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
+      if (r.kind === 'wood' && r.stage === 'stump') continue;
       const centerX = r.x;
       const centerY = r.y - r.z - r.renderH * 0.36;
       const dist = Math.hypot(x - centerX, y - centerY);
@@ -1391,6 +1447,37 @@ export class WorldSystem {
     this.spawnDust(x, y, 7, '#c9f7f7');
   }
 
+  spawnFloatingText(text, x, y, color = '#fff8e1') {
+    const pool = gameState.world.floatingTexts;
+    if (!pool || !text) return;
+    let slot = null;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) {
+        slot = pool[i];
+        break;
+      }
+    }
+    if (!slot) slot = pool[0];
+    slot.active = true;
+    slot.text = text;
+    slot.x = x;
+    slot.y = y;
+    slot.vy = -28;
+    slot.color = color;
+    slot.life = 1.25;
+    slot.maxLife = 1.25;
+  }
+
+  addCameraTrauma(amount) {
+    if (!amount || amount <= 0) return;
+    const cam = gameState.camera;
+    cam.shakeTrauma = Math.min(1, (cam.shakeTrauma || 0) + amount);
+  }
+
+  triggerInfluenceFlash() {
+    gameState.world.influenceFlashTimer = 0.65;
+  }
+
   /**
    * Checks if a landed resource was dropped onto a construction site or the Granary.
    * If delivered, boosts building progress / village storage, emits belief event,
@@ -1407,6 +1494,7 @@ export class WorldSystem {
           b.progress = Math.min(b.maxProgress, b.progress + 25);
           this.spawnDust(b.x, b.y - 6, 8, '#fff2a6');
           this.spawnSpark(b.x, b.y - 36, '#ffe885');
+          this.spawnFloatingText('+25% Xây', b.x, b.y - b.renderH - 4, '#ffe885');
 
           this._deliveredPayload.resource = r;
           this._deliveredPayload.building = b;
@@ -1417,9 +1505,12 @@ export class WorldSystem {
 
           if (b.progress >= b.maxProgress && !b.built) {
             b.built = true;
+            this._recomputeHousingCap();
             this.spawnDust(b.x, b.y, 12, '#ffffff');
+            this.spawnFloatingText('Hoàn thành!', b.x, b.y - b.renderH - 18, '#80f5ff');
             this._buildCompletePayload.building = b;
             eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
+            this._saveVillage();
           }
 
           this._relocateResourceToOutskirts(r);
@@ -1433,10 +1524,13 @@ export class WorldSystem {
     if (granary && Math.hypot(r.x - granary.x, r.y - granary.y) <= DELIVERY_RADIUS) {
       if (r.kind === 'food') {
         gameState.village.food += 35;
+        this.spawnFloatingText('+35 Lương', granary.x, granary.y - granary.renderH - 4, '#ffd54f');
       } else if (r.kind === 'wood') {
         gameState.village.wood += 18;
+        this.spawnFloatingText('+18 Gỗ', granary.x, granary.y - granary.renderH - 4, '#e6b87a');
       } else if (r.kind === 'stone') {
         gameState.village.stone += 15;
+        this.spawnFloatingText('+15 Đá', granary.x, granary.y - granary.renderH - 4, '#80f5ff');
       }
 
       this.spawnDust(granary.x, granary.y - 4, 7, '#ffe082');
@@ -1458,16 +1552,48 @@ export class WorldSystem {
 
   _relocateResourceToOutskirts(r) {
     const { cx, cy, rx, ry } = gameState.world.island;
-    const angle = Math.random() * Math.PI * 2;
-    const dist = 0.62 + Math.random() * 0.18;
-    r.x = cx + Math.cos(angle) * rx * dist;
-    r.y = cy + Math.sin(angle) * ry * dist;
+    const buildings = gameState.world.buildings;
+    const farms = gameState.world.farms;
+    let bestX = cx + rx * 0.68;
+    let bestY = cy;
+
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const angle = Math.random() * Math.PI * 2;
+      const dist = 0.56 + Math.random() * 0.24;
+      const candX = cx + Math.cos(angle) * rx * dist;
+      const candY = cy + Math.sin(angle) * ry * dist;
+      if (!this.isPointOnIsland(candX, candY)) continue;
+      if (this.isPointInWesternWater(candX, candY)) continue;
+      if (isPointInsideAnyFarm(candX, candY, farms, 30)) continue;
+
+      let overlapsBuilding = false;
+      for (let i = 0; i < buildings.length; i++) {
+        if (Math.hypot(candX - buildings[i].x, candY - buildings[i].y) < 76) {
+          overlapsBuilding = true;
+          break;
+        }
+      }
+      if (!overlapsBuilding) {
+        bestX = candX;
+        bestY = candY;
+        break;
+      }
+    }
+
+    r.x = bestX;
+    r.y = bestY;
     r.z = 0;
     r.vx = 0;
     r.vy = 0;
     r.vz = 0;
     r.angle = 0;
     r.angularVel = 0;
+    r.burning = false;
+    if (r.kind === 'wood') {
+      r.stage = 'mature';
+      r.chopsLeft = BALANCE_CONFIG.TREE_CHOPS_TO_STUMP;
+      r.regrow = 1;
+    }
     r.scaleX = 0.7;
     r.scaleY = 1.25;
     this.spawnDust(r.x, r.y, 4, '#a5d6a7');
@@ -1624,14 +1750,17 @@ export class WorldSystem {
 
   _findOpenBuildSpot(cx, cy, maxR) {
     const buildings = gameState.world.buildings;
-    for (let attempt = 0; attempt < 18; attempt++) {
+    const farms = gameState.world.farms;
+    for (let attempt = 0; attempt < 24; attempt++) {
       const angle = (attempt * 1.15) + (buildings.length * 0.7);
-      const dist = 115 + (attempt % 4) * 42;
+      const dist = 115 + (attempt % 4) * 44;
       if (dist > maxR) continue;
       const x = cx + Math.cos(angle) * dist;
-      const y = cy + Math.sin(angle) * dist * 0.62;
+      const y = cy + Math.sin(angle) * dist * INFLUENCE_ASPECT_Y;
       if (!this.isPointOnIsland(x, y)) continue;
       if (!this.isPointInInfluence(x, y)) continue;
+      if (this.isPointInWesternWater(x, y)) continue;
+      if (isPointInsideAnyFarm(x, y, farms, 44)) continue;
 
       let clear = true;
       for (let i = 0; i < buildings.length; i++) {
@@ -1669,6 +1798,20 @@ export class WorldSystem {
         this._altarTimer = 10.5;
         this.spawnSpark(altar.x, altar.y - 44, '#80f5ff');
         eventBus.emit('villager:pray', this._passiveBeliefPayload);
+      }
+    }
+
+    // Passive Mine Tunnel stone extraction
+    const mine = this.findBuildingByType('mine_tunnel');
+    if (mine && mine.built) {
+      this._mineTimer -= dt;
+      if (this._mineTimer <= 0) {
+        this._mineTimer = 11.5;
+        const bonuses = computeLandmarkBonuses(gameState.world.buildings);
+        if (bonuses.passiveStone > 0) {
+          gameState.village.stone += bonuses.passiveStone;
+          this.spawnSpark(mine.x, mine.y - 36, '#80f5ff');
+        }
       }
     }
 
@@ -1865,6 +2008,20 @@ export class WorldSystem {
       f.y = f.baseY + Math.cos(t * f.speed * 0.82 + f.phase) * 16;
     }
 
+    // Subtle divine motes rising gently from the central Shrine (alignment-tinted)
+    if (Math.random() < dt * 1.4) {
+      const shrine = this.findBuildingByType('shrine');
+      if (shrine && shrine.built) {
+        const align = gameState.belief.alignment || 0;
+        const moteColor = align >= 25 ? '#ffe885' : align <= -25 ? '#ff6e7f' : '#80f5ff';
+        this.spawnSpark(
+          shrine.x + (Math.random() - 0.5) * 34,
+          shrine.y - shrine.renderH * 0.65,
+          moteColor
+        );
+      }
+    }
+
     // Subtle chimney smoke puffs on built houses (soot-tinted when Evil)
     if (Math.random() < dt * 1.8) {
       const smokeColor =
@@ -1995,6 +2152,30 @@ export class WorldSystem {
         fx.radius = 8 + (fx.maxRadius - 8) * progress;
       }
     }
+
+    // Update pooled floating feedback texts
+    const texts = gameState.world.floatingTexts;
+    if (texts) {
+      for (let i = 0; i < texts.length; i++) {
+        const ft = texts[i];
+        if (!ft.active) continue;
+        ft.life -= dt;
+        if (ft.life <= 0) {
+          ft.active = false;
+          continue;
+        }
+        ft.y += ft.vy * dt;
+        ft.vy *= Math.exp(-2.2 * dt);
+      }
+    }
+
+    // Decay camera shake trauma & influence ring rejection flash
+    if (gameState.camera.shakeTrauma > 0) {
+      gameState.camera.shakeTrauma = Math.max(0, gameState.camera.shakeTrauma - dt * 1.85);
+    }
+    if (gameState.world.influenceFlashTimer > 0) {
+      gameState.world.influenceFlashTimer = Math.max(0, gameState.world.influenceFlashTimer - dt);
+    }
   }
 
   _updateTrees(dt) {
@@ -2063,6 +2244,9 @@ export class WorldSystem {
         } else if (ev.type === 'boat' || ev.type === 'festival') {
           eventBus.emit('WORLD_BOAT_BELL', {});
         }
+        this._eventPhasePayload.type = ev.type;
+        this._eventPhasePayload.phase = 'telegraph';
+        eventBus.emit('WORLD_EVENT_PHASE', this._eventPhasePayload);
       }
       return;
     }
@@ -2083,6 +2267,9 @@ export class WorldSystem {
           eventBus.emit('villager:pray', this._passiveBeliefPayload);
           eventBus.emit('WORLD_FESTIVAL', { duration: 12.0 });
         }
+        this._eventPhasePayload.type = ev.type;
+        this._eventPhasePayload.phase = 'active';
+        eventBus.emit('WORLD_EVENT_PHASE', this._eventPhasePayload);
       }
       return;
     }
@@ -2110,6 +2297,7 @@ export class WorldSystem {
         ev.lightningY = hit ? hit.y : gameState.world.island.cy + (Math.random() - 0.5) * 240;
         ev.lightningAlpha = 0.22;
         this._buildJaggedBolt(ev.lightningX - 18, Math.max(0, ev.lightningY - 240), ev.lightningX, ev.lightningY);
+        this.addCameraTrauma(0.32);
         eventBus.emit('WORLD_THUNDER', {});
         if (hit && Math.random() < 0.55) {
           hit.burning = true;
@@ -2552,8 +2740,9 @@ export class WorldSystem {
     // 1. Hand-painted pixel-art island_map.webp blended into infinite ocean (fallback: terrainCanvas)
     this._usingIslandMap = this._renderIslandMap(ctx);
 
-    // 2. Animated ocean wave glints
+    // 2. Animated ocean wave glints + western lake/stream/waterfall shimmer
     this._renderWaves(ctx);
+    this._renderIslandWaterLife(ctx);
 
     // 2a. Atmospheric Kraken cameo offshore during Storm events
     this._renderKraken(ctx);
@@ -2621,6 +2810,9 @@ export class WorldSystem {
 
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
+
+    // 6a. Pooled floating feedback texts (+Gỗ, +Lương, Thợ xây!, Mưa!, ...)
+    this._renderFloatingTexts(ctx);
 
     // 6b. High-altitude gliding coastal seabirds
     this._renderSeabirds(ctx);
@@ -2869,8 +3061,31 @@ export class WorldSystem {
       ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
     }
 
-    // Gentle Day/Dusk/Night wash (max alpha 0.17 so pixel art stays clear on mobile)
+    // Active Storm darkening wash OR gentle Summer diagonal sunbeams
+    const ev = gameState.world.event;
+    const isStorm = ev && ev.type === 'storm' && ev.phase !== 'calm';
     const night = this._getNightFactor();
+    if (isStorm) {
+      ctx.fillStyle = 'rgba(14, 34, 58, 0.14)';
+      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+    } else if (s.name === 'summer' && night < 0.2) {
+      const rayShift = Math.sin(gameState.time * 0.25) * 45;
+      ctx.save();
+      ctx.fillStyle = 'rgba(255, 246, 185, 0.045)';
+      for (let i = 0; i < 3; i++) {
+        const rx = 280 + i * 440 + rayShift;
+        ctx.beginPath();
+        ctx.moveTo(rx, -60);
+        ctx.lineTo(rx + 120, -60);
+        ctx.lineTo(rx - 140, WORLD_HEIGHT + 60);
+        ctx.lineTo(rx - 260, WORLD_HEIGHT + 60);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // Gentle Day/Dusk/Night wash (max alpha 0.17 so pixel art stays clear on mobile)
     if (night > 0.01) {
       ctx.save();
       ctx.globalAlpha = Math.min(0.17, night * 0.17);
@@ -2938,26 +3153,57 @@ export class WorldSystem {
     const cy = shrine ? shrine.y : gameState.world.island.cy;
     const belief = gameState.belief;
     const rx = belief.influenceRadius;
-    const ry = rx * 0.62;
+    const ry = rx * INFLUENCE_ASPECT_Y;
 
     const pulseAlpha = 0.28 + Math.sin(gameState.time * 2.4) * 0.08 + belief.pulse * 0.3;
+    const flash = gameState.world.influenceFlashTimer || 0;
+    const colors =
+      flash > 0.01
+        ? {
+            outer: `rgba(239, 83, 80, ${Math.min(0.65, 0.25 + flash * 0.6).toFixed(2)})`,
+            inner: `rgba(255, 138, 128, ${Math.min(0.95, 0.5 + flash * 0.7).toFixed(2)})`,
+          }
+        : getInfluenceRingColors(belief.alignment, pulseAlpha);
 
     ctx.save();
     // Soft translucent divine aura inside ring edge
-    ctx.strokeStyle = `rgba(128, 245, 255, ${(pulseAlpha * 0.45).toFixed(2)})`;
-    ctx.lineWidth = 6 + belief.pulse * 3;
+    ctx.strokeStyle = colors.outer;
+    ctx.lineWidth = 6 + belief.pulse * 3 + (flash > 0 ? 2 : 0);
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Crisp inner golden-cyan dashed boundary
-    ctx.strokeStyle = `rgba(255, 246, 186, ${Math.min(0.9, pulseAlpha + 0.2).toFixed(2)})`;
+    // Crisp inner dashed boundary
+    ctx.strokeStyle = colors.inner;
     ctx.lineWidth = 2;
     ctx.setLineDash([8, 6]);
     ctx.lineDashOffset = -gameState.time * 14;
     ctx.beginPath();
     ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  _renderFloatingTexts(ctx) {
+    const pool = gameState.world.floatingTexts;
+    if (!pool) return;
+    ctx.save();
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < pool.length; i++) {
+      const ft = pool[i];
+      if (!ft.active) continue;
+      const alpha = Math.min(1, ft.life / 0.4);
+      ctx.globalAlpha = Math.max(0, alpha);
+      const tx = Math.round(ft.x);
+      const ty = Math.round(ft.y);
+      ctx.fillStyle = 'rgba(7, 16, 25, 0.85)';
+      ctx.fillText(ft.text, tx + 1, ty + 1);
+      ctx.fillText(ft.text, tx - 1, ty);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, tx, ty);
+    }
     ctx.restore();
   }
 
@@ -2992,6 +3238,64 @@ export class WorldSystem {
       ctx.fillRect(Math.round(boat.x + 14 + ripple), Math.round(boat.y + 4), 14, 2);
       ctx.fillRect(Math.round(boat.x - 16), Math.round(boat.y + 8 + (ripple > 0 ? 1 : 0)), 32, 2);
     }
+  }
+
+  _renderIslandWaterLife(ctx) {
+    if (!this._usingIslandMap) return;
+    const t = gameState.time;
+    const isWinter = gameState.season && gameState.season.name === 'winter';
+
+    ctx.save();
+    // 1. Sunlit pixel glints shimmering across the western freshwater lake
+    ctx.fillStyle = isWinter ? 'rgba(240, 250, 255, 0.48)' : 'rgba(218, 252, 255, 0.52)';
+    for (let i = 0; i < 6; i++) {
+      const phase = t * 2.2 + i * 1.15;
+      const blink = Math.sin(phase);
+      if (blink <= 0.05) continue;
+      const lx = Math.round(330 + (i % 3) * 38 + Math.sin(t * 0.9 + i) * 6);
+      const ly = Math.round(335 + Math.floor(i / 3) * 46 + (i % 2) * 14);
+      const w = blink > 0.65 ? 10 : 6;
+      ctx.fillRect(lx, ly, w, 2);
+    }
+
+    // 2. Flowing current streaks drifting down the winding western stream
+    if (!isWinter) {
+      ctx.fillStyle = 'rgba(224, 252, 255, 0.58)';
+      for (let i = 0; i < 4; i++) {
+        const p = (t * 0.38 + i * 0.25) % 1;
+        // Upper stream curve (lake outlet -> bridge -> cliff)
+        let sx = 0;
+        let sy = 0;
+        if (p < 0.45) {
+          const u = p / 0.45;
+          sx = 342 + u * 124;
+          sy = 466 + u * 96;
+        } else {
+          const u = (p - 0.45) / 0.55;
+          sx = 466 - u * 96;
+          sy = 562 + u * 158;
+        }
+        ctx.fillRect(Math.round(sx), Math.round(sy), 7, 2);
+      }
+    }
+
+    // 3. Cascading waterfall foam streaks + lively mist puffs at the cliff base
+    const wfX = 368;
+    const wfTop = 734;
+    for (let i = 0; i < 4; i++) {
+      const p = (t * 1.55 + i * 0.25) % 1;
+      const fx = wfX - 6 + (i % 3) * 6;
+      const fy = Math.round(wfTop + p * 64);
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 255, 255, 0.78)' : 'rgba(186, 244, 255, 0.65)';
+      ctx.fillRect(fx, fy, 3, 10);
+    }
+    const sprayPulse = Math.sin(t * 6.2);
+    ctx.fillStyle = 'rgba(236, 252, 255, 0.68)';
+    ctx.fillRect(wfX - 14 + Math.round(sprayPulse * 3), 800, 12, 4);
+    ctx.fillRect(wfX + 2 - Math.round(sprayPulse * 3), 802, 12, 4);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.fillRect(wfX - 8, 795 - Math.round(Math.abs(sprayPulse) * 3), 16, 3);
+    ctx.restore();
   }
 
   _renderRings(ctx) {
@@ -3130,6 +3434,37 @@ export class WorldSystem {
         ctx.fillRect(-4, -b.renderH - 4, 8, 8);
         ctx.fillStyle = '#ffe082';
         ctx.fillRect(-2, -b.renderH - 2, 4, 4);
+      }
+    }
+
+    // Pulsing Shrine & Wonder Spire Halo (reflects Alignment + Belief pulse in all lighting)
+    if (b.built && (b.type === 'shrine' || b.type === 'wonder')) {
+      const align = gameState.belief.alignment || 0;
+      const isWonder = b.type === 'wonder';
+      const pulse = 0.5 + 0.5 * Math.sin(gameState.time * (isWonder ? 2.8 : 3.2)) + (gameState.belief.pulse || 0) * 0.5;
+      ctx.fillStyle =
+        isWonder
+          ? align <= -30
+            ? `rgba(255, 102, 128, ${(0.24 + pulse * 0.16).toFixed(2)})`
+            : `rgba(255, 232, 125, ${(0.24 + pulse * 0.16).toFixed(2)})`
+          : align >= 25
+            ? `rgba(255, 236, 150, ${(0.18 + pulse * 0.14).toFixed(2)})`
+            : align <= -25
+              ? `rgba(255, 82, 110, ${(0.2 + pulse * 0.16).toFixed(2)})`
+              : `rgba(128, 245, 255, ${(0.18 + pulse * 0.14).toFixed(2)})`;
+      ctx.beginPath();
+      ctx.arc(0, -b.renderH + (isWonder ? 24 : 26), (isWonder ? 20 : 13) + pulse * (isWonder ? 6 : 4), 0, Math.PI * 2);
+      ctx.fill();
+
+      if (isWonder) {
+        // Ascending luminous motes orbiting the Wonder crown
+        for (let m = 0; m < 4; m++) {
+          const phase = (gameState.time * 0.7 + m * 0.25) % 1;
+          const mx = Math.round(Math.sin(gameState.time * 2.2 + m * 1.6) * 20);
+          const my = Math.round(-b.renderH + 34 - phase * 42);
+          ctx.fillStyle = align <= -30 ? 'rgba(255, 138, 128, 0.85)' : 'rgba(255, 248, 190, 0.88)';
+          ctx.fillRect(mx - 1, my - 1, 3, 3);
+        }
       }
     }
 

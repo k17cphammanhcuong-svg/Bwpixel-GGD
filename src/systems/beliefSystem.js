@@ -1,5 +1,10 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState } from '../core/gameState.js';
+import {
+  computeTargetInfluenceRadius,
+  applyBeliefGain,
+  computeLandmarkBonuses,
+} from '../core/balance.js';
 
 /**
  * Belief & Alignment System (Milestone 3 — v0.3-creature).
@@ -8,9 +13,6 @@ import { gameState } from '../core/gameState.js';
  * - Smoothly expands the Influence Ring radius based on total Belief.
  * - Zero allocations in update().
  */
-
-const BASE_INFLUENCE_RADIUS = 220;
-const MAX_INFLUENCE_RADIUS = 620;
 
 export class BeliefSystem {
   constructor() {
@@ -57,6 +59,13 @@ export class BeliefSystem {
     return true;
   }
 
+  refundMana(amount) {
+    if (amount <= 0) return;
+    const belief = gameState.belief;
+    belief.mana = Math.min(belief.maxMana, belief.mana + amount);
+    belief.pulse = 0.5;
+  }
+
   _onFearBelief(payload) {
     const amount = payload && payload.amount ? payload.amount : 8;
     this.addBelief(amount);
@@ -65,11 +74,10 @@ export class BeliefSystem {
   addBelief(amount) {
     if (amount <= 0) return;
     const belief = gameState.belief;
-    belief.totalBelief += amount;
-    belief.mana = Math.min(belief.maxMana, belief.mana + amount);
-    if (belief.mana >= belief.maxMana && belief.maxMana < 500) {
-      belief.maxMana += 50;
-    }
+    const next = applyBeliefGain(belief, amount);
+    belief.totalBelief = next.totalBelief;
+    belief.maxMana = next.maxMana;
+    belief.mana = next.mana;
     belief.pulse = 1;
     this._recomputeTargetRadius();
   }
@@ -82,14 +90,14 @@ export class BeliefSystem {
 
   _recomputeTargetRadius() {
     const belief = gameState.belief;
-    const growth = Math.min(MAX_INFLUENCE_RADIUS - BASE_INFLUENCE_RADIUS, belief.totalBelief * 0.85);
-    belief.targetInfluenceRadius = BASE_INFLUENCE_RADIUS + growth;
+    belief.targetInfluenceRadius = computeTargetInfluenceRadius(belief.totalBelief);
   }
 
   _onPray(payload) {
     const baseAmount = payload && payload.amount ? payload.amount : 2;
     const prayMult = gameState.season ? gameState.season.prayMult : 1.0;
-    const amount = Math.max(1, Math.round(baseAmount * prayMult));
+    const marketMult = computeLandmarkBonuses(gameState.world.buildings).prayMultBonus;
+    const amount = Math.max(1, Math.round(baseAmount * prayMult * marketMult));
     this.addBelief(amount);
   }
 

@@ -69,8 +69,26 @@ export const SEASON_CONFIG = Object.freeze({
 });
 
 export const EFFECT_POOL_SIZE = 192;
+export const FLOATING_TEXT_POOL_SIZE = 16;
 export const MAX_STROKE_POINTS = 128;
 export const MAX_MIRACLE_ZONES = 8;
+
+function createFloatingTextPool() {
+  const pool = new Array(FLOATING_TEXT_POOL_SIZE);
+  for (let i = 0; i < FLOATING_TEXT_POOL_SIZE; i++) {
+    pool[i] = {
+      active: false,
+      text: '',
+      x: 0,
+      y: 0,
+      vy: -30,
+      color: '#fff8e1',
+      life: 0,
+      maxLife: 1.25,
+    };
+  }
+  return pool;
+}
 
 function createEffectPool() {
   const pool = new Array(EFFECT_POOL_SIZE);
@@ -155,6 +173,8 @@ export const BALANCE_CONFIG = Object.freeze({
 export function createInitialGameState() {
   return {
     time: 0,
+    screen: 'title', // 'title' | 'playing'
+    paused: false,
     viewport: {
       width: window.innerWidth || 960,
       height: window.innerHeight || 600,
@@ -175,6 +195,7 @@ export function createInitialGameState() {
       safeTop: 52,
       safeBottom: 18,
       focusTarget: null,
+      shakeTrauma: 0,
     },
     world: {
       width: WORLD_WIDTH,
@@ -193,6 +214,9 @@ export function createInitialGameState() {
       farms: [],
       /** @type {Array<object>} */
       effects: createEffectPool(),
+      /** @type {Array<object>} */
+      floatingTexts: createFloatingTextPool(),
+      influenceFlashTimer: 0,
       event: {
         type: 'none', // 'none' | 'storm' | 'boat' | 'festival'
         phase: 'calm', // 'calm' | 'telegraph' | 'active'
@@ -264,8 +288,8 @@ export function createInitialGameState() {
       maxMana: 100,
       totalBelief: 35,
       alignment: 0, // -100 (Evil) to +100 (Good)
-      influenceRadius: 235,
-      targetInfluenceRadius: 235,
+      influenceRadius: 355,
+      targetInfluenceRadius: 355,
       pulse: 0,
     },
     miracle: {

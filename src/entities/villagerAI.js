@@ -1,5 +1,11 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
+import {
+  resolveBuildTick,
+  resolveEatAction,
+  computeFearBeliefFromPanic,
+  computeLandmarkBonuses,
+} from '../core/balance.js';
 
 /**
  * Villager Utility AI System (Milestone 2 — v0.2-villagers).
@@ -44,6 +50,7 @@ export class VillagerAISystem {
     // Pre-allocated event payloads & work buffers (zero GC in update loop)
     this._prayPayload = { villager: null, amount: 4 };
     this._needPayload = { villager: null, amount: 5 };
+    this._fearPayload = { amount: 0 };
     this._disciplePayload = { villager: null, role: null };
     this._buildCompletePayload = { building: null };
     this._roleCounts = { farm: 0, wood: 0, stone: 0, build: 0, pray: 0, social: 0 };
@@ -84,6 +91,7 @@ export class VillagerAISystem {
         if (!payload) return;
         const villagers = gameState.village.villagers;
         const radius = payload.radius || 135;
+        let panicked = 0;
         for (let i = 0; i < villagers.length; i++) {
           const v = villagers[i];
           if (v.grabbed) continue;
@@ -97,9 +105,15 @@ export class VillagerAISystem {
             v.fleeTimer = 2.6;
             v.targetX = v.x + nx * 130;
             v.targetY = v.y + ny * 110;
-            v.faith = Math.max(0, v.faith - 8);
+            v.faith = Math.max(0, v.faith - 6);
             v.needIcon = 'scared';
+            panicked++;
           }
+        }
+        const fearGain = computeFearBeliefFromPanic(panicked, gameState.belief.alignment, 10);
+        if (fearGain > 0) {
+          this._fearPayload.amount = fearGain;
+          eventBus.emit('MIRACLE_FEAR_BELIEF', this._fearPayload);
         }
       }),
 
@@ -108,6 +122,7 @@ export class VillagerAISystem {
         if (!payload) return;
         const villagers = gameState.village.villagers;
         const reach = (payload.radius || 120) + 65;
+        let panicked = 0;
 
         for (let i = 0; i < villagers.length; i++) {
           const v = villagers[i];
@@ -125,6 +140,7 @@ export class VillagerAISystem {
             v.targetX = v.x + nx * 150;
             v.targetY = v.y + ny * 120;
             v.needIcon = 'scared';
+            panicked++;
           } else if (payload.type === 'rain' || payload.type === 'food' || payload.type === 'heal') {
             v.faith = Math.min(100, v.faith + (payload.type === 'heal' ? 18 : 14));
             v.celebrateTimer = 2.0;
@@ -140,6 +156,14 @@ export class VillagerAISystem {
               this._enterState(v, VILLAGER_STATE.PRAY);
               v.thinkTimer = 3.5;
             }
+          }
+        }
+
+        if (payload.type === 'fire' && panicked > 0) {
+          const fearGain = computeFearBeliefFromPanic(panicked, gameState.belief.alignment, 12);
+          if (fearGain > 0) {
+            this._fearPayload.amount = fearGain;
+            eventBus.emit('MIRACLE_FEAR_BELIEF', this._fearPayload);
           }
         }
       }),
@@ -693,6 +717,9 @@ export class VillagerAISystem {
         v.thinkTimer = 2.0;
         v.faith = Math.min(100, v.faith + 8);
         this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+        if (this.world.spawnFloatingText) {
+          this.world.spawnFloatingText('Thợ xây!', v.x, v.y - 44, '#ffe885');
+        }
         this._disciplePayload.villager = v;
         this._disciplePayload.role = 'build';
         eventBus.emit('villager:discipleAssigned', this._disciplePayload);
@@ -713,6 +740,9 @@ export class VillagerAISystem {
       v.thinkTimer = 2.0;
       v.faith = Math.min(100, v.faith + 6);
       this.world.spawnSpark(v.x, v.y - 34, '#f4c542');
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText('Nông dân!', v.x, v.y - 44, '#ffd54f');
+      }
       this._disciplePayload.villager = v;
       this._disciplePayload.role = 'farm';
       eventBus.emit('villager:discipleAssigned', this._disciplePayload);
@@ -725,7 +755,7 @@ export class VillagerAISystem {
     let nearestDist = DISCIPLE_RADIUS;
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      if (r.grabbed || r.inWater) continue;
+      if (r.grabbed || r.inWater || r.stage === 'stump') continue;
       if (r.kind !== 'wood' && r.kind !== 'stone') continue;
       const d = Math.hypot(v.x - r.x, v.y - r.y);
       if (d < nearestDist) {
@@ -746,6 +776,14 @@ export class VillagerAISystem {
       v.thinkTimer = 2.0;
       v.faith = Math.min(100, v.faith + 6);
       this.world.spawnSpark(v.x, v.y - 34, '#aefaff');
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText(
+          role === 'stone' ? 'Thợ mỏ!' : 'Tiều phu!',
+          v.x,
+          v.y - 44,
+          '#aefaff'
+        );
+      }
       this._disciplePayload.villager = v;
       this._disciplePayload.role = role;
       eventBus.emit('villager:discipleAssigned', this._disciplePayload);
@@ -1380,20 +1418,26 @@ export class VillagerAISystem {
       if (v.actionTimer >= 1.6) {
         v.actionTimer = 0;
         const consumeMult = gameState.season ? gameState.season.foodConsumeMult : 1.0;
-        const cost = Math.max(1, Math.round(8 * consumeMult));
-        if (gameState.village.food >= cost) {
-          gameState.village.food = Math.max(0, gameState.village.food - cost);
-          v.hunger = Math.max(0, v.hunger - 48);
-          v.faith = Math.min(100, v.faith + 5);
+        const eatRes = resolveEatAction({
+          villageFood: gameState.village.food,
+          hunger: v.hunger,
+          energy: v.energy,
+          foodConsumeMult: consumeMult,
+        });
+        gameState.village.food = eatRes.nextFood;
+        v.hunger = eatRes.nextHunger;
+        v.energy = eatRes.nextEnergy;
+
+        if (eatRes.ate) {
+          v.faith = Math.min(100, v.faith + eatRes.faithGain);
           this.world.spawnSpark(v.x, v.y - 32, '#ffd54f');
           this._needPayload.villager = v;
-          this._needPayload.amount = 4;
+          this._needPayload.amount = eatRes.partial ? 2 : 4;
           eventBus.emit('villager:needMet', this._needPayload);
         } else {
-          // Empty granary: never kill villagers — they get tired and pray urgently
-          gameState.village.food = 0;
-          v.energy = Math.max(15, v.energy - 12);
-          v.state = VILLAGER_STATE.PRAY;
+          // Empty granary: never kill villagers — they pray urgently for Food
+          this._enterState(v, VILLAGER_STATE.PRAY);
+          v.thinkTimer = 2.6;
           return;
         }
         v.state = VILLAGER_STATE.IDLE;
@@ -1501,21 +1545,36 @@ export class VillagerAISystem {
       const isBuilder = v.discipleTimer > 0 && v.discipleRole === 'build';
       if (v.actionTimer >= (isBuilder ? 1.45 : 1.8)) {
         v.actionTimer = 0;
-        if (gameState.village.wood >= 2) {
-          gameState.village.wood -= 2;
+        const bonuses = computeLandmarkBonuses(gameState.world.buildings);
+        const step = resolveBuildTick({
+          villageWood: gameState.village.wood,
+          progress: site.progress,
+          maxProgress: site.maxProgress,
+          isBuilder,
+          schoolBonus: bonuses.buildBonus,
+        });
+        if (step.needsWood) {
+          // Out of wood: go gather wood cleanly instead of building for free
+          this._enterState(v, VILLAGER_STATE.GATHER_WOOD);
+          return;
         }
-        const gain = isBuilder ? 11 : 8;
-        site.progress = Math.min(site.maxProgress, site.progress + gain);
-        this.world.spawnDust(site.x, site.y - 8, 4, '#ebd79e');
+        if (step.worked) {
+          gameState.village.wood = step.nextWood;
+          site.progress = step.nextProgress;
+          this.world.spawnDust(site.x, site.y - 8, 4, '#ebd79e');
 
-        if (site.progress >= site.maxProgress && !site.built) {
-          site.built = true;
-          v.faith = Math.min(100, v.faith + 15);
-          this.world.spawnSpark(site.x, site.y - 36, '#ffe885');
-          this.world.spawnDust(site.x, site.y, 10, '#fff3c4');
-          this._buildCompletePayload.building = site;
-          eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
-          v.state = VILLAGER_STATE.IDLE;
+          if (step.completed && !site.built) {
+            site.built = true;
+            v.faith = Math.min(100, v.faith + 15);
+            this.world.spawnSpark(site.x, site.y - 36, '#ffe885');
+            this.world.spawnDust(site.x, site.y, 10, '#fff3c4');
+            if (this.world.spawnFloatingText) {
+              this.world.spawnFloatingText('Hoàn thành!', site.x, site.y - site.renderH - 6, '#ffe885');
+            }
+            this._buildCompletePayload.building = site;
+            eventBus.emit('village:buildingCompleted', this._buildCompletePayload);
+            v.state = VILLAGER_STATE.IDLE;
+          }
         }
       }
       return;

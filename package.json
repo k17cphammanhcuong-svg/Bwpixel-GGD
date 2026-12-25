@@ -1,0 +1,16 @@
+{
+  "name": "bw2-pixel",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node -e \"console.log('BW2-Pixel static site ready')\"",
+    "lint": "node --check server.js && node --check src/main.js && node --check src/core/audio.js && node --check src/core/balance.js && node --check src/core/eventBus.js && node --check src/core/gameState.js && node --check src/core/input.js && node --check src/systems/beliefSystem.js && node --check src/systems/godHand.js && node --check src/systems/miracleSystem.js && node --check src/systems/world.js && node --check src/entities/creatureAI.js && node --check src/entities/villagerAI.js && node --check src/ui/hud.js",
+    "test": "node --test src/core/balance.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
