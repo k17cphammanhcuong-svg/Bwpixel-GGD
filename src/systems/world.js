@@ -168,6 +168,26 @@ export class WorldSystem {
         len: 12 + (i % 3) * 6,
       });
     }
+
+    // Pre-allocated gliding coastal seabirds (zero GC)
+    this._birds = [
+      { x: 460, y: 270, vx: 30, vy: 4, phase: 0.2 },
+      { x: 1120, y: 310, vx: -26, vy: 5, phase: 2.1 },
+      { x: 960, y: 730, vx: 24, vy: -3, phase: 4.3 },
+    ];
+
+    // Pre-allocated Winter snow drift patches on the island (zero GC)
+    this._snowDrifts = [];
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2 + 0.2;
+      const dist = 0.24 + (i % 4) * 0.17;
+      this._snowDrifts.push({
+        x: Math.round(WORLD_WIDTH * 0.5 + Math.cos(a) * 510 * dist),
+        y: Math.round(WORLD_HEIGHT * 0.5 + 10 + Math.sin(a) * 310 * dist),
+        rx: 26 + (i % 3) * 14,
+        ry: 12 + (i % 3) * 6,
+      });
+    }
   }
 
   _applySeasonConfig(s) {
@@ -491,31 +511,67 @@ export class WorldSystem {
     const ctx = canvas.getContext('2d');
     ctx.imageSmoothingEnabled = false;
 
+    const { cx, cy, rx, ry } = gameState.world.island;
     const hash = (gx, gy) => {
       const n = Math.sin(gx * 127.1 + gy * 311.7) * 43758.5453;
       return n - Math.floor(n);
     };
 
+    // 1. Base ocean + beach + 3 blended biomes (West mossy forest, East rocky quarry, South meadow)
     for (let y = 0; y < WORLD_HEIGHT; y += PIXEL_TILE) {
       for (let x = 0; x < WORLD_WIDTH; x += PIXEL_TILE) {
-        const f = this.getIslandFactor(x + PIXEL_TILE * 0.5, y + PIXEL_TILE * 0.5);
+        const px = x + PIXEL_TILE * 0.5;
+        const py = y + PIXEL_TILE * 0.5;
+        const f = this.getIslandFactor(px, py);
         const noise = hash(x / PIXEL_TILE, y / PIXEL_TILE);
+        const ndx = (px - cx) / rx;
+        const ndy = (py - cy) / ry;
 
         let color;
-        if (f > 1.24) {
-          color = noise > 0.92 ? '#1a4970' : '#163b5c';
+        if (f > 1.26) {
+          color = noise > 0.92 ? '#164063' : '#12314d';
         } else if (f > 1.07) {
-          color = noise > 0.88 ? '#23668e' : '#1e587d';
+          color = noise > 0.88 ? '#216288' : '#1b5073';
         } else if (f > 0.97) {
           color = noise > 0.78 ? '#5cc8cc' : '#3ba6b3';
         } else if (f > 0.87) {
-          color = noise > 0.8 ? '#ebd79e' : '#dec383';
-        } else if (f > 0.76) {
-          color = noise > 0.75 ? '#6ba84e' : '#5c9943';
-        } else if (f > 0.42) {
-          color = noise > 0.78 ? '#7bbd56' : noise < 0.14 ? '#63a347' : '#70b14d';
+          // Beach sand — slightly shaded along southern wet edge
+          if (f > 0.93 && ndy > 0.15) {
+            color = noise > 0.7 ? '#d6b676' : '#c9a664';
+          } else {
+            color = noise > 0.8 ? '#efe0aa' : '#e0c686';
+          }
+        } else if (f > 0.78 && ndy > 0.22 && f <= 0.87) {
+          // 2.5D Southern earthen cliff lip making the island rise above the beach
+          if (f > 0.84) {
+            color = noise > 0.5 ? '#7c5a3c' : '#684a31';
+          } else if (f > 0.81) {
+            color = noise > 0.5 ? '#96714d' : '#856241';
+          } else {
+            color = noise > 0.7 ? '#5a9440' : '#4f8638';
+          }
         } else {
-          color = noise > 0.75 ? '#88c961' : '#79bc54';
+          // Interior grass blended by biome
+          const isWestForest = ndx < -0.24 + (noise - 0.5) * 0.16 && f < 0.84;
+          const isEastQuarry = ndx > 0.28 + (noise - 0.5) * 0.16 && f < 0.84;
+          const isSouthMeadow = ndy > 0.24 + (noise - 0.5) * 0.14 && f < 0.82 && !isEastQuarry;
+
+          if (isEastQuarry && f > 0.36) {
+            // Rocky highland soil around Eastern Crystal Quarry
+            color = noise > 0.78 ? '#87987e' : noise < 0.22 ? '#6f806b' : '#7b8d74';
+          } else if (isWestForest) {
+            // Deep mossy forest turf on Western Forest
+            color = noise > 0.78 ? '#5c9c48' : noise < 0.18 ? '#497d38' : '#538f40';
+          } else if (isSouthMeadow) {
+            // Sunlit golden-green meadow on Southern Meadow
+            color = noise > 0.75 ? '#8ecc62' : noise < 0.15 ? '#76b54f' : '#83c258';
+          } else if (f > 0.76) {
+            color = noise > 0.75 ? '#6ba84e' : '#5c9943';
+          } else if (f > 0.42) {
+            color = noise > 0.78 ? '#7bbd56' : noise < 0.14 ? '#63a347' : '#70b14d';
+          } else {
+            color = noise > 0.75 ? '#88c961' : '#79bc54';
+          }
         }
 
         ctx.fillStyle = color;
@@ -523,27 +579,124 @@ export class WorldSystem {
       }
     }
 
-    // Subtle pixel grass tufts and wildflowers
-    const { cx, cy, rx, ry } = gameState.world.island;
-    for (let i = 0; i < 65; i++) {
+    // 2. Village Cobblestone Plaza around the Shrine + stepping-stone paths to Granary & Houses
+    const shrineX = cx;
+    const shrineY = cy - 18;
+    for (let y = shrineY - 64; y <= shrineY + 64; y += PIXEL_TILE) {
+      for (let x = shrineX - 88; x <= shrineX + 88; x += PIXEL_TILE) {
+        const d = Math.hypot((x - shrineX) / 76, (y - shrineY) / 48);
+        const n = hash(x / PIXEL_TILE, y / PIXEL_TILE);
+        if (d < 0.94 + (n - 0.5) * 0.14) {
+          const isMortar = ((x / PIXEL_TILE + y / PIXEL_TILE) % 3 === 0) && n < 0.42;
+          ctx.fillStyle = isMortar ? '#958e7e' : n > 0.65 ? '#d9d0b8' : n < 0.25 ? '#b7ae98' : '#cac1aa';
+          ctx.fillRect(Math.round(x / PIXEL_TILE) * PIXEL_TILE, Math.round(y / PIXEL_TILE) * PIXEL_TILE, PIXEL_TILE, PIXEL_TILE);
+        }
+      }
+    }
+
+    // Stepping-stone spokes from Plaza -> Granary, House 1, House 2
+    const spokes = [
+      { tx: cx - 108, ty: cy + 20 },
+      { tx: cx + 104, ty: cy + 16 },
+      { tx: cx + 32, ty: cy + 92 },
+    ];
+    for (let s = 0; s < spokes.length; s++) {
+      const sp = spokes[s];
+      for (let step = 3; step <= 9; step++) {
+        const t = step / 10;
+        const sx = Math.round((shrineX + (sp.tx - shrineX) * t) / PIXEL_TILE) * PIXEL_TILE;
+        const sy = Math.round((shrineY + (sp.ty - shrineY) * t) / PIXEL_TILE) * PIXEL_TILE;
+        ctx.fillStyle = step % 2 === 0 ? '#c9bf9f' : '#b8ae8e';
+        ctx.fillRect(sx - PIXEL_TILE, sy, PIXEL_TILE * 2, PIXEL_TILE);
+      }
+    }
+
+    // 3. Static ground flora, forest mushrooms, quarry pebbles, and beach shells (zero runtime FPS cost)
+    for (let i = 0; i < 120; i++) {
       const r1 = hash(i * 3.1, 11.7);
       const r2 = hash(i * 7.3, 29.3);
       const angle = r1 * Math.PI * 2;
-      const dist = Math.sqrt(r2) * 0.8;
+      const dist = Math.sqrt(r2) * 0.93;
       const gx = Math.round((cx + Math.cos(angle) * rx * dist) / PIXEL_TILE) * PIXEL_TILE;
       const gy = Math.round((cy + Math.sin(angle) * ry * dist) / PIXEL_TILE) * PIXEL_TILE;
+      const f = this.getIslandFactor(gx, gy);
+      const ndx = (gx - cx) / rx;
 
-      if (this.getIslandFactor(gx, gy) < 0.84) {
-        if (i % 6 === 0) {
-          ctx.fillStyle = i % 12 === 0 ? '#fff2a6' : '#ffd1dc';
+      if (f > 0.87 && f < 0.95) {
+        // Beach seashells & tiny coral starfish
+        ctx.fillStyle = i % 3 === 0 ? '#ffab91' : '#fff8e1';
+        ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
+      } else if (f < 0.82 && Math.hypot(gx - shrineX, gy - shrineY) > 95) {
+        if (ndx < -0.26 && i % 4 === 0) {
+          // Western forest mushrooms (red cap + cream stem)
+          ctx.fillStyle = '#fff3e0';
           ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
+          ctx.fillStyle = '#e5534b';
+          ctx.fillRect(gx - 2, gy - PIXEL_TILE, PIXEL_TILE + 4, PIXEL_TILE);
+        } else if (ndx > 0.28 && i % 3 === 0) {
+          // Eastern quarry pebbles
+          ctx.fillStyle = '#607d8b';
+          ctx.fillRect(gx, gy, PIXEL_TILE * 2, PIXEL_TILE);
+          ctx.fillStyle = '#90a4ae';
+          ctx.fillRect(gx, gy - 2, PIXEL_TILE, 3);
+        } else if (i % 5 === 0) {
+          // Multi-color wildflower clusters
+          ctx.fillStyle = i % 10 === 0 ? '#fff2a6' : i % 15 === 0 ? '#b3e5fc' : '#ffd1dc';
+          ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
+          ctx.fillRect(gx + PIXEL_TILE, gy + PIXEL_TILE, PIXEL_TILE - 1, PIXEL_TILE - 1);
         } else {
-          ctx.fillStyle = '#4e8a38';
+          // Lush dual-pixel grass tuft
+          ctx.fillStyle = '#4a8336';
           ctx.fillRect(gx, gy, PIXEL_TILE, PIXEL_TILE);
           ctx.fillRect(gx + PIXEL_TILE, gy - PIXEL_TILE, PIXEL_TILE, PIXEL_TILE);
         }
       }
     }
+
+    // 4. Pixel Wooden Pier extending from the southern beach alongside the Boat landmark
+    const pierX = Math.round(cx - 178);
+    const pierTop = Math.round(cy + 266);
+    const pierW = 26;
+    const pierH = 82;
+    // Pier water shadow
+    ctx.fillStyle = 'rgba(12, 30, 46, 0.3)';
+    ctx.fillRect(pierX + 4, pierTop + 8, pierW, pierH - 2);
+    ctx.fillRect(pierX + pierW, pierTop + pierH - 16, 26, 18);
+    // Support pilings
+    ctx.fillStyle = '#3e2723';
+    ctx.fillRect(pierX - 2, pierTop + 6, 4, pierH + 2);
+    ctx.fillRect(pierX + pierW - 2, pierTop + 6, 4, pierH + 2);
+    // Wooden deck planks
+    for (let py = pierTop; py < pierTop + pierH; py += 6) {
+      ctx.fillStyle = py % 12 === 0 ? '#966138' : '#7d4f2c';
+      ctx.fillRect(pierX, py, pierW, 5);
+      ctx.fillStyle = '#b98354';
+      ctx.fillRect(pierX + 1, py, pierW - 2, 2);
+    }
+    // Short side mooring arm reaching toward the moored boat
+    const armY = pierTop + pierH - 20;
+    for (let px = pierX + pierW; px < pierX + pierW + 24; px += 6) {
+      ctx.fillStyle = px % 12 === 0 ? '#966138' : '#7d4f2c';
+      ctx.fillRect(px, armY, 5, 16);
+      ctx.fillStyle = '#b98354';
+      ctx.fillRect(px, armY + 1, 4, 3);
+    }
+    // Pier mooring posts with rope cap
+    ctx.fillStyle = '#4e342e';
+    ctx.fillRect(pierX - 3, pierTop + pierH - 8, 6, 9);
+    ctx.fillRect(pierX + pierW - 3, pierTop + pierH - 8, 6, 9);
+    ctx.fillRect(pierX + pierW + 20, armY - 2, 6, 9);
+    ctx.fillStyle = '#e0d3c3';
+    ctx.fillRect(pierX - 2, pierTop + pierH - 8, 4, 2);
+    ctx.fillRect(pierX + pierW - 2, pierTop + pierH - 8, 4, 2);
+    ctx.fillRect(pierX + pierW + 21, armY - 2, 4, 2);
+
+    // 5. Subtle deep-ocean corner vignette baked into static cache (0% runtime FPS cost)
+    const vig = ctx.createRadialGradient(cx, cy, rx * 0.72, cx, cy, WORLD_WIDTH * 0.65);
+    vig.addColorStop(0, 'rgba(6, 18, 32, 0)');
+    vig.addColorStop(1, 'rgba(6, 18, 32, 0.34)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
     this.terrainCanvas = canvas;
     this._pathStampCtx = ctx;
@@ -1581,6 +1734,19 @@ export class WorldSystem {
       }
     }
 
+    // Update gliding coastal seabirds
+    const birds = this._birds;
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      b.phase += dt * 7.5;
+      b.x += b.vx * dt;
+      b.y += b.vy * dt + Math.sin(b.phase * 0.4) * 5 * dt;
+      if (b.x > WORLD_WIDTH + 40) b.x = -36;
+      else if (b.x < -40) b.x = WORLD_WIDTH + 36;
+      if (b.y > WORLD_HEIGHT + 30) b.y = -24;
+      else if (b.y < -30) b.y = WORLD_HEIGHT + 24;
+    }
+
     // Update nighttime fireflies (zero GC)
     const fireflies = this._fireflies;
     const t = gameState.time;
@@ -2206,7 +2372,10 @@ export class WorldSystem {
     // 2a. Atmospheric Kraken cameo offshore during Storm events
     this._renderKraken(ctx);
 
-    // 2b. Soft drifting cloud shadows over the island
+    // 2a2. Seasonal ground surface shifts (Winter snow drifts / Summer drought dry glaze)
+    this._renderSeasonGround(ctx);
+
+    // 2b. Soft drifting 3-lobe cloud shadows over the island
     this._renderClouds(ctx);
 
     // 2c. Pixel-art village farm plots (tilled soil -> green shoots -> swaying golden grain)
@@ -2267,6 +2436,9 @@ export class WorldSystem {
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
 
+    // 6b. High-altitude gliding coastal seabirds
+    this._renderSeabirds(ctx);
+
     // 7. Lightweight seasonal tint + Alignment shift + Day/Night cycle + fireflies + weather pool
     this._renderSeasonAtmosphere(ctx);
 
@@ -2287,72 +2459,191 @@ export class WorldSystem {
       const left = Math.round(f.x - f.w * 0.5);
       const top = Math.round(f.y - f.h * 0.5);
 
-      // Wooden border / grass trim
-      ctx.fillStyle = '#5c4028';
-      ctx.fillRect(left - 2, top - 2, f.w + 4, f.h + 4);
+      // Soft cast shadow under fence
+      ctx.fillStyle = 'rgba(12, 28, 18, 0.25)';
+      ctx.fillRect(left - 2, top + f.h + 1, f.w + 6, 4);
 
-      // Soil bed (darker when watered or moist)
-      ctx.fillStyle = f.wateredTimer > 0 ? '#4e321c' : '#6e4726';
+      // Soil bed with darker outer rim
+      ctx.fillStyle = f.wateredTimer > 0 ? '#3c2413' : '#56361c';
+      ctx.fillRect(left - 1, top - 1, f.w + 2, f.h + 2);
+      ctx.fillStyle = f.wateredTimer > 0 ? '#4e321c' : '#734b28';
       ctx.fillRect(left, top, f.w, f.h);
 
-      // 4 plowed soil furrows
+      // 4 shaded plowed soil furrows + multi-tone crops
       for (let row = 0; row < 4; row++) {
-        const ry = top + 4 + row * 9;
-        ctx.fillStyle = f.wateredTimer > 0 ? '#3a2312' : '#57361b';
-        ctx.fillRect(left + 3, ry, f.w - 6, 4);
+        const ry = top + 5 + row * 9;
+        // Highlight ridge + dark furrow trough
+        ctx.fillStyle = f.wateredTimer > 0 ? '#5c3c22' : '#855832';
+        ctx.fillRect(left + 3, ry - 1, f.w - 6, 2);
+        ctx.fillStyle = f.wateredTimer > 0 ? '#341f10' : '#4e3018';
+        ctx.fillRect(left + 3, ry + 1, f.w - 6, 3);
 
-        // Crops along each furrow (3 visual stages)
         if (f.growth >= 0.12) {
           const isRipe = f.growth >= 1;
           const isSprout = f.growth < 0.6;
-          const stalkH = isRipe ? 7 : isSprout ? 3 : 5;
+          const stalkH = isRipe ? 8 : isSprout ? 3 : 6;
           const dx = isRipe ? Math.round(sway) : 0;
-
-          ctx.fillStyle = isWinter
-            ? '#b0bec5'
-            : isRipe
-              ? '#f4c542'
-              : isSprout
-                ? '#76c442'
-                : '#4da635';
 
           for (let col = 0; col < 7; col++) {
             const cx = left + 6 + col * 8 + dx;
-            ctx.fillRect(cx, ry - stalkH + 2, 4, stalkH);
-          }
+            const stagger = (col + row) % 2;
+            // Base stalk shadow / leaf
+            ctx.fillStyle = isWinter
+              ? '#90a4ae'
+              : isRipe
+                ? '#c89626'
+                : isSprout
+                  ? '#5ba832'
+                  : '#3c8c2a';
+            ctx.fillRect(cx, ry - stalkH + 2 + stagger, 4, stalkH);
 
-          if (isRipe && !isWinter) {
-            ctx.fillStyle = '#fff3a1';
-            for (let col = 0; col < 7; col++) {
-              const cx = left + 7 + col * 8 + dx;
-              ctx.fillRect(cx, ry - stalkH + 2, 2, 2);
+            // Bright crown / drooping golden wheat ear
+            ctx.fillStyle = isWinter
+              ? '#eceff1'
+              : isRipe
+                ? '#f6cb48'
+                : isSprout
+                  ? '#8bd852'
+                  : '#66bb40';
+            ctx.fillRect(cx, ry - stalkH + 1 + stagger, 3, Math.max(2, stalkH - 2));
+
+            if (isRipe && !isWinter) {
+              ctx.fillStyle = '#fff5ad';
+              ctx.fillRect(cx + 1 + (sway > 0 ? 1 : 0), ry - stalkH + stagger, 3, 2);
             }
           }
         }
       }
 
-      // Subtle golden highlight corner when ready to harvest
-      if (f.growth >= 1 && !isWinter) {
-        ctx.strokeStyle = 'rgba(255, 232, 115, 0.78)';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(left - 2, top - 2, f.w + 4, f.h + 4);
-      } else if (f.wateredTimer > 0) {
-        ctx.strokeStyle = 'rgba(128, 222, 255, 0.6)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(left - 2, top - 2, f.w + 4, f.h + 4);
+      // Crisp pixel wooden post-and-rail fence around the plot
+      ctx.fillStyle = '#795030';
+      ctx.fillRect(left - 3, top - 3, f.w + 6, 2);
+      ctx.fillRect(left - 3, top + f.h + 1, f.w + 6, 2);
+      ctx.fillRect(left - 3, top - 2, 2, f.h + 4);
+      ctx.fillRect(left + f.w + 1, top - 2, 2, f.h + 4);
+      ctx.fillStyle = '#a67449';
+      ctx.fillRect(left - 3, top - 3, f.w + 6, 1);
+
+      // 4 sturdy corner fence posts + mid-rail posts
+      ctx.fillStyle = '#5d3a1e';
+      ctx.fillRect(left - 4, top - 6, 4, 6);
+      ctx.fillRect(left + f.w, top - 6, 4, 6);
+      ctx.fillRect(left - 4, top + f.h - 2, 4, 6);
+      ctx.fillRect(left + f.w, top + f.h - 2, 4, 6);
+      ctx.fillStyle = '#b9885a';
+      ctx.fillRect(left - 3, top - 6, 2, 2);
+      ctx.fillRect(left + f.w + 1, top - 6, 2, 2);
+
+      // Cute pixel Scarecrow standing on the unobstructed upper-left corner of farm_1 & farm_3
+      if (i % 2 === 0) {
+        const scX = left + 8;
+        const scY = top - 2;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+        ctx.fillRect(scX - 5, scY, 10, 3); // Ground shadow
+        ctx.fillStyle = '#4e342e';
+        ctx.fillRect(scX - 1, scY - 14, 2, 15); // Pole
+        ctx.fillRect(scX - 7, scY - 10, 14, 2); // Cross arms
+        ctx.fillStyle = '#e65100';
+        ctx.fillRect(scX - 4, scY - 11, 8, 7); // Tunic
+        ctx.fillStyle = '#ff9800';
+        ctx.fillRect(scX - 3, scY - 10, 4, 4); // Tunic highlight
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(scX - 3, scY - 16, 6, 5); // Straw head
+        ctx.fillStyle = '#5d4037';
+        ctx.fillRect(scX - 6, scY - 17, 12, 2); // Hat brim
+        ctx.fillStyle = '#8d6e4c';
+        ctx.fillRect(scX - 4, scY - 21, 8, 4); // Hat crown
+        ctx.fillStyle = '#d84315';
+        ctx.fillRect(scX - 4, scY - 18, 8, 1); // Red hat band
       }
+
+      // Subtle status border when ripe or freshly watered
+      if (f.growth >= 1 && !isWinter) {
+        ctx.strokeStyle = 'rgba(255, 232, 115, 0.72)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(left - 3, top - 3, f.w + 6, f.h + 6);
+      } else if (f.wateredTimer > 0) {
+        ctx.strokeStyle = 'rgba(128, 222, 255, 0.62)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(left - 3, top - 3, f.w + 6, f.h + 6);
+      }
+    }
+    ctx.restore();
+  }
+
+  _renderSeasonGround(ctx) {
+    const s = gameState.season;
+    if (!s) return;
+    const { cx, cy, rx, ry } = gameState.world.island;
+
+    if (s.name === 'winter') {
+      ctx.save();
+      // Soft frosty ground blanket over the grass ellipse
+      ctx.fillStyle = 'rgba(232, 245, 255, 0.24)';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.84, ry * 0.84, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Crisp pixel snow drifts scattered around the island
+      const drifts = this._snowDrifts;
+      ctx.fillStyle = 'rgba(245, 252, 255, 0.52)';
+      for (let i = 0; i < drifts.length; i++) {
+        const d = drifts[i];
+        ctx.beginPath();
+        ctx.ellipse(d.x, d.y, d.rx, d.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    } else if (s.name === 'summer' && s.moisture < 0.38) {
+      // Parched golden dry-grass glaze during Summer drought (clears visibly when Rain hits)
+      const dryAlpha = Math.min(0.2, (0.38 - s.moisture) * 0.65);
+      ctx.save();
+      ctx.fillStyle = `rgba(218, 178, 72, ${dryAlpha.toFixed(2)})`;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rx * 0.84, ry * 0.84, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  _renderSeabirds(ctx) {
+    const birds = this._birds;
+    ctx.save();
+    for (let i = 0; i < birds.length; i++) {
+      const b = birds[i];
+      const bx = Math.round(b.x);
+      const by = Math.round(b.y);
+      const wingUp = Math.sin(b.phase) > 0 ? -3 : 2;
+      // Soft drop shadow on water/island below
+      ctx.fillStyle = 'rgba(10, 28, 44, 0.35)';
+      ctx.fillRect(bx - 1, by + 10, 4, 2);
+      // Crisp pixel gull silhouette with dark wingtips
+      ctx.fillStyle = '#f8fdff';
+      ctx.fillRect(bx - 1, by, 4, 2);
+      ctx.fillRect(bx - 5, by + wingUp, 4, 2);
+      ctx.fillRect(bx + 3, by + wingUp, 4, 2);
+      ctx.fillStyle = '#90a4ae';
+      ctx.fillRect(bx - 6, by + wingUp + (wingUp < 0 ? 1 : -1), 2, 2);
+      ctx.fillRect(bx + 6, by + wingUp + (wingUp < 0 ? 1 : -1), 2, 2);
     }
     ctx.restore();
   }
 
   _renderClouds(ctx) {
     ctx.save();
-    ctx.fillStyle = 'rgba(12, 32, 42, 0.11)';
+    ctx.fillStyle = 'rgba(10, 28, 40, 0.11)';
     const clouds = this._clouds;
     for (let i = 0; i < clouds.length; i++) {
       const c = clouds[i];
+      // 3-lobe fluffy cloud shadow cluster
       ctx.beginPath();
-      ctx.ellipse(c.x, c.y, c.rx, c.ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(c.x, c.y, c.rx * 0.72, c.ry * 0.82, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(c.x - c.rx * 0.42, c.y + c.ry * 0.16, c.rx * 0.46, c.ry * 0.58, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.ellipse(c.x + c.rx * 0.44, c.y + c.ry * 0.12, c.rx * 0.48, c.ry * 0.62, 0, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -2655,6 +2946,16 @@ export class WorldSystem {
       ctx.fillRect(16, -b.renderH + 13 - flutter, 6, 4);
     }
 
+    // Crisp Winter snow caps resting on built roofs
+    if (b.built && b.type !== 'boat' && gameState.season && gameState.season.name === 'winter') {
+      const capY = Math.round(-b.renderH + 16);
+      ctx.fillStyle = 'rgba(242, 250, 255, 0.88)';
+      ctx.fillRect(-16, capY, 32, 4);
+      ctx.fillRect(-10, capY - 3, 20, 4);
+      ctx.fillRect(-22, capY + 3, 10, 3);
+      ctx.fillRect(12, capY + 3, 10, 3);
+    }
+
     ctx.restore();
   }
 
@@ -2682,6 +2983,17 @@ export class WorldSystem {
     );
     ctx.fill();
 
+    // Autumn fallen leaves scattered lightly around rooted trees
+    const seasonName = gameState.season ? gameState.season.name : 'spring';
+    if (seasonName === 'autumn' && r.kind === 'wood' && !r.grabbed && r.z === 0) {
+      ctx.fillStyle = '#ff9800';
+      ctx.fillRect(Math.round(r.x - 16), Math.round(r.y + 3), 4, 3);
+      ctx.fillStyle = '#ffd54f';
+      ctx.fillRect(Math.round(r.x + 12), Math.round(r.y + 2), 4, 3);
+      ctx.fillStyle = '#e65100';
+      ctx.fillRect(Math.round(r.x - 4), Math.round(r.y + 6), 3, 2);
+    }
+
     if (isHovered) {
       ctx.strokeStyle = 'rgba(255, 244, 179, 0.85)';
       ctx.lineWidth = 2.5;
@@ -2695,10 +3007,19 @@ export class WorldSystem {
     const drawY = r.y - r.z + waterBob;
     const img = r.spriteKey ? gameState.assets.images[r.spriteKey] : null;
 
+    // Gentle wind sway for rooted trees (stronger during Storm event)
+    let windSway = 0;
+    if (r.kind === 'wood' && r.stage !== 'stump' && !r.grabbed && r.z === 0) {
+      const isStorm = gameState.world.event && gameState.world.event.type === 'storm';
+      const amp = isStorm ? 0.075 : 0.024;
+      const freq = isStorm ? 5.2 : 2.0;
+      windSway = Math.sin(gameState.time * freq + r.bobPhase) * amp;
+    }
+
     ctx.save();
     ctx.translate(drawX, drawY);
-    if (r.angle !== 0) {
-      ctx.rotate(r.angle);
+    if (r.angle !== 0 || windSway !== 0) {
+      ctx.rotate(r.angle + windSway);
     }
     ctx.scale(r.scaleX, r.scaleY);
 
@@ -2720,6 +3041,13 @@ export class WorldSystem {
       const rw = r.renderW * sap;
       const rh = r.renderH * sap;
       ctx.drawImage(img, -rw * 0.5, -rh + 6, rw, rh);
+
+      // Winter snow frost sitting on tree canopy
+      if (seasonName === 'winter' && r.kind === 'wood') {
+        ctx.fillStyle = 'rgba(242, 250, 255, 0.84)';
+        ctx.fillRect(Math.round(-rw * 0.24), Math.round(-rh + 12), Math.round(rw * 0.48), 5);
+        ctx.fillRect(Math.round(-rw * 0.14), Math.round(-rh + 8), Math.round(rw * 0.28), 4);
+      }
     } else {
       this._renderFallbackSprite(ctx, r);
     }
@@ -2741,15 +3069,31 @@ export class WorldSystem {
 
   _renderFallbackSprite(ctx, r) {
     if (r.kind === 'food') {
-      // Crisp pixel wheat/grain sack bundle
-      ctx.fillStyle = '#5d4037';
-      ctx.fillRect(-13, -18, 26, 18);
-      ctx.fillStyle = '#e0b354';
-      ctx.fillRect(-11, -16, 22, 14);
-      ctx.fillStyle = '#ffdf85';
-      ctx.fillRect(-8, -19, 16, 6);
-      ctx.fillStyle = '#c0392b';
-      ctx.fillRect(-11, -10, 22, 3);
+      // Rounded cinched burlap grain sack + tiny red apple (matches pixel-art buildings)
+      ctx.fillStyle = '#4e342e';
+      ctx.fillRect(-10, -16, 20, 15);
+      ctx.fillRect(-12, -13, 24, 10);
+      ctx.fillRect(-7, -21, 14, 5);
+      // Warm shaded burlap body
+      ctx.fillStyle = '#b98842';
+      ctx.fillRect(-10, -12, 20, 9);
+      ctx.fillStyle = '#ddb15e';
+      ctx.fillRect(-9, -15, 18, 9);
+      ctx.fillStyle = '#f5d487';
+      ctx.fillRect(-7, -14, 10, 5);
+      // Tied sack ruffle at top + red twine knot
+      ctx.fillStyle = '#e5be6b';
+      ctx.fillRect(-6, -20, 12, 4);
+      ctx.fillStyle = '#c62828';
+      ctx.fillRect(-8, -16, 16, 2);
+      ctx.fillRect(-3, -15, 6, 3);
+      // Tiny red apple tucked beside the sack
+      ctx.fillStyle = '#d32f2f';
+      ctx.fillRect(7, -6, 6, 5);
+      ctx.fillStyle = '#ff8a80';
+      ctx.fillRect(8, -5, 2, 2);
+      ctx.fillStyle = '#66bb6a';
+      ctx.fillRect(9, -8, 2, 2);
     } else if (r.kind === 'stone') {
       ctx.fillStyle = '#5a6b78';
       ctx.fillRect(-20, -28, 40, 26);

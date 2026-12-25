@@ -166,6 +166,46 @@ export class HudUI {
     }
   }
 
+  _drawBevelPanel(ctx, x, y, w, h, borderColor, bgColor = 'rgba(14, 26, 42, 0.84)', showRivets = true) {
+    // 1. Deep outer pixel rim
+    ctx.fillStyle = '#071019';
+    ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+
+    // 2. Panel body
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(x, y, w, h);
+
+    // 3. Accent outer border
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+
+    // 4. Inner classic pixel bevel (top/left light, bottom/right dark)
+    ctx.fillStyle = 'rgba(255, 248, 224, 0.22)';
+    ctx.fillRect(x + 2, y + 2, w - 4, 1);
+    ctx.fillRect(x + 2, y + 2, 1, h - 4);
+
+    ctx.fillStyle = 'rgba(4, 10, 18, 0.48)';
+    ctx.fillRect(x + 2, y + h - 3, w - 4, 1);
+    ctx.fillRect(x + w - 3, y + 2, 1, h - 4);
+
+    // 5. Brass corner rivets (classic RPG/God-Game frame touch)
+    if (showRivets) {
+      ctx.fillStyle = '#d4a857';
+      ctx.fillRect(x + 2, y + 2, 2, 2);
+      ctx.fillRect(x + w - 4, y + 2, 2, 2);
+      ctx.fillRect(x + 2, y + h - 4, 2, 2);
+      ctx.fillRect(x + w - 4, y + h - 4, 2, 2);
+    }
+  }
+
+  _drawShadowText(ctx, text, x, y, color) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+    ctx.fillText(text, x + 1, y + 1);
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+  }
+
   render(ctx) {
     const { width } = gameState.viewport;
     const belief = gameState.belief;
@@ -183,11 +223,7 @@ export class HudUI {
     const panelW = barW + 38;
     const panelH = 34;
 
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
-    ctx.fillRect(padX, padY, panelW, panelH);
-    ctx.strokeStyle = 'rgba(128, 222, 234, 0.55)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(padX, padY, panelW, panelH);
+    this._drawBevelPanel(ctx, padX, padY, panelW, panelH, 'rgba(128, 222, 234, 0.65)');
 
     // Tiny pixel crystal icon
     const iconX = padX + 10;
@@ -201,29 +237,36 @@ export class HudUI {
     ctx.fillStyle = '#26a69a';
     ctx.fillRect(iconX + 3, iconY + 12, 6, 4);
 
-    // Bar track
+    // Bar track (recessed pixel slot)
     const trackX = padX + 28;
     const trackY = padY + 10;
-    ctx.fillStyle = '#0c1c2c';
+    ctx.fillStyle = '#091522';
     ctx.fillRect(trackX, trackY, barW, barH);
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(trackX, trackY, barW, 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.fillRect(trackX, trackY + barH - 1, barW, 1);
 
     const ratio = belief.maxMana > 0 ? Math.max(0, Math.min(1, this._displayMana / belief.maxMana)) : 0;
     const fillW = Math.round((barW - 4) * ratio);
     if (fillW > 0) {
       ctx.fillStyle = belief.pulse > 0.15 ? '#aefaff' : '#4dd0e1';
       ctx.fillRect(trackX + 2, trackY + 2, fillW, barH - 4);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
       ctx.fillRect(trackX + 2, trackY + 2, fillW, 3);
+      ctx.fillStyle = 'rgba(10, 80, 95, 0.35)';
+      ctx.fillRect(trackX + 2, trackY + barH - 4, fillW, 2);
     }
 
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(
+    this._drawShadowText(
+      ctx,
       `${Math.floor(belief.mana)} / ${belief.maxMana}`,
       trackX + barW * 0.5,
-      trackY + barH * 0.5 + 1
+      trackY + barH * 0.5 + 1,
+      '#ffffff'
     );
 
     // --- 1b. Tiny '?' Gesture Guide & Mute icons below Mana bar ---
@@ -250,16 +293,13 @@ export class HudUI {
     const popW = 76;
     const seasonW = 64;
     if (alignX > padX + panelW + 6 && alignX + alignPanelW < width - padX - popW - seasonW - 14) {
-      ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
-      ctx.fillRect(alignX, alignY, alignPanelW, alignPanelH);
-      ctx.strokeStyle =
+      const alignBorder =
         this._displayAlignment >= 15
-          ? 'rgba(255, 232, 140, 0.65)'
+          ? 'rgba(255, 232, 140, 0.72)'
           : this._displayAlignment <= -15
-            ? 'rgba(235, 80, 100, 0.65)'
-            : 'rgba(200, 215, 230, 0.45)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(alignX, alignY, alignPanelW, alignPanelH);
+            ? 'rgba(235, 80, 100, 0.72)'
+            : 'rgba(200, 215, 230, 0.55)';
+      this._drawBevelPanel(ctx, alignX, alignY, alignPanelW, alignPanelH, alignBorder);
 
       ctx.fillStyle = '#ef5350';
       ctx.fillRect(alignX + 8, alignY + 13, 8, 8);
@@ -271,16 +311,16 @@ export class HudUI {
       const aTrackW = alignPanelW - 44;
       const aTrackH = 8;
 
-      ctx.fillStyle = '#1b1622';
+      ctx.fillStyle = '#15101b';
       ctx.fillRect(aTrackX, aTrackY, aTrackW, aTrackH);
 
       const halfW = Math.floor(aTrackW * 0.5);
-      ctx.fillStyle = 'rgba(211, 47, 47, 0.45)';
+      ctx.fillStyle = 'rgba(211, 47, 47, 0.5)';
       ctx.fillRect(aTrackX + 1, aTrackY + 1, halfW - 1, aTrackH - 2);
-      ctx.fillStyle = 'rgba(255, 213, 79, 0.45)';
+      ctx.fillStyle = 'rgba(255, 213, 79, 0.5)';
       ctx.fillRect(aTrackX + halfW, aTrackY + 1, aTrackW - halfW - 1, aTrackH - 2);
 
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
       ctx.fillRect(aTrackX + halfW, aTrackY - 2, 1, aTrackH + 4);
 
       const norm = (this._displayAlignment + 100) / 200;
@@ -302,11 +342,7 @@ export class HudUI {
     const popX = width - padX - popW;
     const popY = padY;
 
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
-    ctx.fillRect(popX, popY, popW, popH);
-    ctx.strokeStyle = 'rgba(255, 232, 163, 0.55)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(popX, popY, popW, popH);
+    this._drawBevelPanel(ctx, popX, popY, popW, popH, 'rgba(255, 232, 163, 0.65)');
 
     const vx = popX + 10;
     const vy = popY + 8;
@@ -321,8 +357,7 @@ export class HudUI {
     ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff8e1';
-    ctx.fillText(`${popCount}/${popCap}`, popX + 28, popY + popH * 0.5 + 1);
+    this._drawShadowText(ctx, `${popCount}/${popCap}`, popX + 28, popY + popH * 0.5 + 1, '#fff8e1');
 
     // --- 4. Compact Season Badge (icon + progress ring + year) next to Population ---
     this._renderSeasonBadge(ctx, popX - 8 - seasonW, popY, seasonW, popH);
@@ -339,42 +374,46 @@ export class HudUI {
     const text = TUTORIAL_STEPS[this._tutStep];
     ctx.font = 'bold 11px monospace';
     const textW = ctx.measureText ? ctx.measureText(text).width : text.length * 6.5;
-    const w = Math.min(viewW - 32, Math.max(190, Math.round(textW + 24)));
+    const w = Math.min(viewW - 32, Math.max(190, Math.round(textW + 28)));
     const h = 24;
     const x = Math.round((viewW - w) * 0.5);
 
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.8)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(255, 232, 130, 0.65)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(x, y, w, h);
+    this._drawBevelPanel(ctx, x, y, w, h, 'rgba(255, 232, 130, 0.72)', 'rgba(13, 27, 42, 0.88)', true);
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff8e1';
-    ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 1);
+    this._drawShadowText(ctx, text, x + w * 0.5, y + h * 0.5 + 1, '#fff8e1');
   }
 
   _renderTinyIconBtn(ctx, rect, active, label) {
-    ctx.fillStyle = active ? 'rgba(26, 62, 88, 0.85)' : 'rgba(13, 27, 42, 0.68)';
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.strokeStyle = active ? 'rgba(128, 245, 255, 0.8)' : 'rgba(180, 210, 230, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+    this._drawBevelPanel(
+      ctx,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      active ? 'rgba(128, 245, 255, 0.85)' : 'rgba(180, 210, 230, 0.55)',
+      active ? 'rgba(26, 62, 88, 0.9)' : 'rgba(13, 27, 42, 0.8)',
+      false
+    );
 
     ctx.font = 'bold 13px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff8e1';
-    ctx.fillText(label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 1);
+    this._drawShadowText(ctx, label, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5 + 1, '#fff8e1');
   }
 
   _renderMuteBtn(ctx, rect, muted) {
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.68)';
-    ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
-    ctx.strokeStyle = muted ? 'rgba(239, 83, 80, 0.65)' : 'rgba(180, 210, 230, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
+    this._drawBevelPanel(
+      ctx,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+      muted ? 'rgba(239, 83, 80, 0.75)' : 'rgba(180, 210, 230, 0.55)',
+      'rgba(13, 27, 42, 0.8)',
+      false
+    );
 
     const cx = rect.x + 8;
     const cy = rect.y + 9;
@@ -394,24 +433,16 @@ export class HudUI {
   _renderGestureGuideCard(ctx, x, y) {
     const w = 152;
     const h = 112;
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.78)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(255, 232, 163, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.strokeRect(x, y, w, h);
+    this._drawBevelPanel(ctx, x, y, w, h, 'rgba(255, 232, 163, 0.58)', 'rgba(13, 27, 42, 0.88)', true);
 
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
 
-    ctx.fillStyle = '#80f5ff';
-    ctx.fillText('O   Mua  (15)', x + 10, y + 14);
-    ctx.fillStyle = '#ff8a65';
-    ctx.fillText('Z/V Lua  (20)', x + 10, y + 32);
-    ctx.fillStyle = '#ffd54f';
-    ctx.fillText('@/+ An   (18)', x + 10, y + 50);
-    ctx.fillStyle = '#69f0ae';
-    ctx.fillText('S   Lanh (16)', x + 10, y + 68);
+    this._drawShadowText(ctx, 'O   Mua  (15)', x + 10, y + 14, '#80f5ff');
+    this._drawShadowText(ctx, 'Z/V Lua  (20)', x + 10, y + 32, '#ff8a65');
+    this._drawShadowText(ctx, '@/+ An   (18)', x + 10, y + 50, '#ffd54f');
+    this._drawShadowText(ctx, 'S   Lanh (16)', x + 10, y + 68, '#69f0ae');
 
     // Tiny Reset save button inside '?' card (keeps main HUD completely clean)
     const r = this._resetRect;
@@ -419,15 +450,19 @@ export class HudUI {
     r.y = y + 84;
     r.w = 64;
     r.h = 19;
-    ctx.fillStyle = 'rgba(183, 28, 28, 0.45)';
-    ctx.fillRect(r.x, r.y, r.w, r.h);
-    ctx.strokeStyle = 'rgba(239, 154, 154, 0.65)';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    this._drawBevelPanel(
+      ctx,
+      r.x,
+      r.y,
+      r.w,
+      r.h,
+      'rgba(239, 154, 154, 0.72)',
+      'rgba(183, 28, 28, 0.55)',
+      false
+    );
     ctx.font = 'bold 10px monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#ffebee';
-    ctx.fillText('Reset', r.x + r.w * 0.5, r.y + r.h * 0.5 + 1);
+    this._drawShadowText(ctx, 'Reset', r.x + r.w * 0.5, r.y + r.h * 0.5 + 1, '#ffebee');
   }
 
   _renderSeasonBadge(ctx, x, y, w, h) {
@@ -440,11 +475,7 @@ export class HudUI {
     else if (s.name === 'autumn') ringColor = '#ff9800';
     else if (s.name === 'winter') ringColor = '#81d4fa';
 
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.72)';
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = 'rgba(200, 225, 240, 0.45)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(x, y, w, h);
+    this._drawBevelPanel(ctx, x, y, w, h, 'rgba(200, 225, 240, 0.58)');
 
     const cx = x + 17;
     const cy = y + h * 0.5;
@@ -488,7 +519,6 @@ export class HudUI {
     ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff8e1';
-    ctx.fillText(`Y${s.year}`, x + 33, cy + 1);
+    this._drawShadowText(ctx, `Y${s.year}`, x + 33, cy + 1, '#fff8e1');
   }
 }
