@@ -34,6 +34,7 @@ const ASSET_MANIFEST = {
   snow_wolf: './assets/snow_wolf_master_4frames.webp?v=2',
   snow_wolf_cub: './assets/wolf_good_master_4frames_v2.webp?v=2',
   kraken: './assets/kraken.webp',
+  island_map: './assets/island_map.webp',
 };
 
 function loadAssets(manifest) {
@@ -58,7 +59,7 @@ function loadAssets(manifest) {
   });
 }
 
-function resizeCanvas(canvas) {
+function resizeCanvas(canvas, isInitial = false) {
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
   const width = window.innerWidth;
   const height = window.innerHeight;
@@ -71,7 +72,34 @@ function resizeCanvas(canvas) {
   gameState.viewport.height = height;
   gameState.viewport.dpr = dpr;
   gameState.viewport.baseScale = baseScale;
-  gameState.viewport.scale = baseScale * gameState.camera.zoom;
+
+  // Dynamic fitZoom & minZoom/maxZoom ported from Bw2pixel-RPG respecting HUD safe area
+  const cam = gameState.camera;
+  const safeTop = Math.min(64, Math.max(44, Math.round(height * 0.075)));
+  const safeBottom = 16;
+  cam.safeTop = safeTop;
+  cam.safeBottom = safeBottom;
+
+  const availW = Math.max(220, width - 16);
+  const availH = Math.max(180, height - safeTop - safeBottom - 8);
+  const fitScale = Math.min(availW / WORLD_WIDTH, availH / WORLD_HEIGHT);
+  const fitZoom = Math.max(0.75, Math.min(1.05, fitScale / Math.max(0.01, baseScale)));
+  cam.fitZoom = fitZoom;
+  cam.minZoom = Math.max(0.55, fitZoom * 0.8);
+  cam.maxZoom = 2.4;
+
+  if (isInitial) {
+    const startZoom = Math.min(cam.maxZoom, Math.max(cam.minZoom, fitZoom * 1.04));
+    cam.zoom = startZoom;
+    cam.targetZoom = startZoom;
+    cam.x = WORLD_WIDTH * 0.5;
+    cam.y = WORLD_HEIGHT * 0.5 - (safeTop - safeBottom) / Math.max(0.2, startZoom * baseScale * 2);
+  } else {
+    cam.zoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.zoom));
+    cam.targetZoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.targetZoom));
+  }
+
+  gameState.viewport.scale = baseScale * cam.zoom;
 }
 
 async function bootstrap() {
@@ -81,8 +109,8 @@ async function bootstrap() {
   }
 
   const ctx = canvas.getContext('2d', { alpha: false });
-  resizeCanvas(canvas);
-  const onResize = () => resizeCanvas(canvas);
+  resizeCanvas(canvas, true);
+  const onResize = () => resizeCanvas(canvas, false);
   window.addEventListener('resize', onResize);
 
   const audioSystem = new AudioSystem();
@@ -121,6 +149,7 @@ async function bootstrap() {
     gameState.time += dt;
 
     // Update systems (zero allocations)
+    inputController.update(dt);
     godHandSystem.update(dt);
     villagerSystem.update(dt);
     creatureSystem.update(dt);
@@ -138,13 +167,14 @@ async function bootstrap() {
     ctx.setTransform(vp.dpr, 0, 0, vp.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
 
-    ctx.fillStyle = '#163b5c';
+    // Base ocean matches island_map.webp corner edge color so wide zooms are seamless
+    ctx.fillStyle = '#195688';
     ctx.fillRect(0, 0, vp.width, vp.height);
 
     ctx.save();
-    ctx.translate(vp.width * 0.5, vp.height * 0.5);
+    ctx.translate(Math.round(vp.width * 0.5), Math.round(vp.height * 0.5));
     ctx.scale(effScale, effScale);
-    ctx.translate(-cam.x, -cam.y);
+    ctx.translate(-Math.round(cam.x), -Math.round(cam.y));
     ctx.imageSmoothingEnabled = false;
 
     worldSystem.render(ctx);

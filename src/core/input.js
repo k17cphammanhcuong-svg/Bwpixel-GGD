@@ -31,6 +31,12 @@ export class InputController {
     this._panPointerId = null;
     this._panLastSX = 0;
     this._panLastSY = 0;
+    this._panKeys = new Set();
+    this._wheelAnchorActive = false;
+    this._wheelWorldX = 0;
+    this._wheelWorldY = 0;
+    this._wheelSX = 0;
+    this._wheelSY = 0;
     /** @type {Map<number, {sx: number, sy: number}>} */
     this._touches = new Map();
     this._pinchDist = 0;
@@ -98,17 +104,104 @@ export class InputController {
     const cam = gameState.camera;
     const vp = gameState.viewport;
     cam.zoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.zoom));
+    cam.targetZoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.targetZoom));
     const effScale = Math.max(0.01, vp.baseScale * cam.zoom);
     const halfVisW = (vp.width * 0.5) / effScale;
     const halfVisH = (vp.height * 0.5) / effScale;
 
-    const minX = Math.min(WORLD_WIDTH * 0.5, halfVisW * 0.65);
-    const maxX = Math.max(WORLD_WIDTH * 0.5, WORLD_WIDTH - halfVisW * 0.65);
-    const minY = Math.min(WORLD_HEIGHT * 0.5, halfVisH * 0.65);
-    const maxY = Math.max(WORLD_HEIGHT * 0.5, WORLD_HEIGHT - halfVisH * 0.65);
+    // Soft margins ported from Bw2pixel-RPG so dragging feels smooth even when zoomed out
+    const panMarginX = 240;
+    const panMarginY = 160;
+    const minX = halfVisW - panMarginX;
+    const maxX = WORLD_WIDTH - halfVisW + panMarginX;
+    if (minX >= maxX) {
+      const slackX = 180;
+      cam.x = Math.max(WORLD_WIDTH * 0.5 - slackX, Math.min(WORLD_WIDTH * 0.5 + slackX, cam.x));
+    } else {
+      cam.x = Math.max(minX, Math.min(maxX, cam.x));
+    }
 
-    cam.x = Math.max(minX, Math.min(maxX, cam.x));
-    cam.y = Math.max(minY, Math.min(maxY, cam.y));
+    const safeTop = cam.safeTop || 0;
+    const safeBottom = cam.safeBottom || 0;
+    const minY = halfVisH - safeTop / effScale - panMarginY;
+    const maxY = WORLD_HEIGHT - halfVisH + safeBottom / effScale + panMarginY;
+    if (minY >= maxY) {
+      const centerY = WORLD_HEIGHT * 0.5 - (safeTop - safeBottom) / (2 * effScale);
+      const slackY = 140;
+      cam.y = Math.max(centerY - slackY, Math.min(centerY + slackY, cam.y));
+    } else {
+      cam.y = Math.max(minY, Math.min(maxY, cam.y));
+    }
+  }
+
+  resetOverview() {
+    const cam = gameState.camera;
+    cam.focusTarget = null;
+    this._wheelAnchorActive = false;
+    cam.targetZoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.fitZoom * 1.04));
+    cam.x = WORLD_WIDTH * 0.5;
+    cam.y = WORLD_HEIGHT * 0.5 - ((cam.safeTop || 0) - (cam.safeBottom || 0)) / Math.max(0.2, cam.targetZoom * 2);
+    this._clampCamera();
+  }
+
+  focusOn(wx, wy, minZoom = null) {
+    const cam = gameState.camera;
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
+    cam.focusTarget = { x: wx, y: wy };
+    this._wheelAnchorActive = false;
+    if (Number.isFinite(minZoom) && cam.targetZoom < minZoom) {
+      cam.targetZoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, minZoom));
+    }
+  }
+
+  update(dt) {
+    const cam = gameState.camera;
+    const vp = gameState.viewport;
+
+    // 1. Smooth zoom lerp (cursor-anchored when zooming via mouse wheel)
+    if (Math.abs(cam.targetZoom - cam.zoom) > 0.0005) {
+      cam.zoom += (cam.targetZoom - cam.zoom) * Math.min(1, dt * 12);
+      if (this._wheelAnchorActive) {
+        const effScale = Math.max(0.01, vp.baseScale * cam.zoom);
+        cam.x = this._wheelWorldX - (this._wheelSX - vp.width * 0.5) / effScale;
+        cam.y = this._wheelWorldY - (this._wheelSY - vp.height * 0.5) / effScale;
+      }
+      this._clampCamera();
+    } else if (this._wheelAnchorActive) {
+      cam.zoom = cam.targetZoom;
+      this._wheelAnchorActive = false;
+    }
+
+    // 2. WASD / Arrow keyboard pan on PC
+    let dx = 0;
+    let dy = 0;
+    if (this._panKeys.has('KeyW') || this._panKeys.has('ArrowUp')) dy -= 1;
+    if (this._panKeys.has('KeyS') || this._panKeys.has('ArrowDown')) dy += 1;
+    if (this._panKeys.has('KeyA') || this._panKeys.has('ArrowLeft')) dx -= 1;
+    if (this._panKeys.has('KeyD') || this._panKeys.has('ArrowRight')) dx += 1;
+
+    if (dx !== 0 || dy !== 0) {
+      cam.focusTarget = null;
+      this._wheelAnchorActive = false;
+      const inv = dx !== 0 && dy !== 0 ? 1 / Math.SQRT2 : 1;
+      const speed = 460 / Math.max(0.4, cam.zoom);
+      cam.x += dx * inv * speed * dt;
+      cam.y += dy * inv * speed * dt;
+      this._clampCamera();
+    } else if (cam.focusTarget && !this._isPanning) {
+      const fx = cam.focusTarget.x - cam.x;
+      const fy = cam.focusTarget.y - cam.y;
+      if (Math.hypot(fx, fy) <= 4) {
+        cam.x = cam.focusTarget.x;
+        cam.y = cam.focusTarget.y;
+        cam.focusTarget = null;
+      } else {
+        const step = Math.min(1, dt * 8.5);
+        cam.x += fx * step;
+        cam.y += fy * step;
+      }
+      this._clampCamera();
+    }
   }
 
   screenToWorld(clientX, clientY, pointerType) {
@@ -171,12 +264,21 @@ export class InputController {
   _onKeyDown(e) {
     if (e.code === 'Space') {
       this._spaceDown = true;
+    } else if (
+      e.code === 'KeyW' || e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD' ||
+      e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight'
+    ) {
+      this._panKeys.add(e.code);
+    } else if (e.code === 'KeyR') {
+      this.resetOverview();
     }
   }
 
   _onKeyUp(e) {
     if (e.code === 'Space') {
       this._spaceDown = false;
+    } else {
+      this._panKeys.delete(e.code);
     }
   }
 
@@ -189,16 +291,15 @@ export class InputController {
     const sy = e.clientY - rect.top;
 
     const oldScale = Math.max(0.01, vp.baseScale * cam.zoom);
-    const worldBeforeX = cam.x + (sx - vp.width * 0.5) / oldScale;
-    const worldBeforeY = cam.y + (sy - vp.height * 0.5) / oldScale;
+    this._wheelWorldX = cam.x + (sx - vp.width * 0.5) / oldScale;
+    this._wheelWorldY = cam.y + (sy - vp.height * 0.5) / oldScale;
+    this._wheelSX = sx;
+    this._wheelSY = sy;
+    this._wheelAnchorActive = true;
+    cam.focusTarget = null;
 
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    cam.zoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.zoom * factor));
-
-    const newScale = Math.max(0.01, vp.baseScale * cam.zoom);
-    cam.x = worldBeforeX - (sx - vp.width * 0.5) / newScale;
-    cam.y = worldBeforeY - (sy - vp.height * 0.5) / newScale;
-    this._clampCamera();
+    const factor = e.deltaY < 0 ? 1.14 : 0.88;
+    cam.targetZoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.targetZoom * factor));
   }
 
   _initPinch() {
@@ -225,14 +326,19 @@ export class InputController {
     const vp = gameState.viewport;
     const oldScale = Math.max(0.01, vp.baseScale * cam.zoom);
 
+    this._wheelAnchorActive = false;
+    cam.focusTarget = null;
+
     // Pan by midpoint delta
     cam.x -= (newMidX - this._pinchMidX) / oldScale;
     cam.y -= (newMidY - this._pinchMidY) / oldScale;
 
-    // Zoom by pinch ratio
+    // 1:1 immediate pinch-zoom clamped to bounds
     if (this._pinchDist > 10) {
       const ratio = newDist / this._pinchDist;
-      cam.zoom = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.zoom * ratio));
+      const next = Math.max(cam.minZoom, Math.min(cam.maxZoom, cam.zoom * ratio));
+      cam.zoom = next;
+      cam.targetZoom = next;
     }
 
     this._pinchDist = newDist;
@@ -461,6 +567,8 @@ export class InputController {
 
   _onWindowBlur() {
     this._spaceDown = false;
+    this._panKeys.clear();
+    this._wheelAnchorActive = false;
     this._touches.clear();
     this._cancelActiveInteraction();
   }
@@ -468,6 +576,8 @@ export class InputController {
   _onVisibilityChange() {
     if (document.hidden) {
       this._spaceDown = false;
+      this._panKeys.clear();
+      this._wheelAnchorActive = false;
       this._touches.clear();
       this._cancelActiveInteraction();
     }

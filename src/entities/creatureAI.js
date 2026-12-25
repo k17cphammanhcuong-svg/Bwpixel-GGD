@@ -33,6 +33,16 @@ const ACTION_KEYS = [
 
 const SHEET_COLS = 8;
 const SHEET_ROWS = 7;
+// Ported frame sequences from Bw2pixel-RPG/js/snow_wolf_animator.js (zero GC)
+const CUB_WALK_R_CALM = [1, 2, 3];
+const CUB_WALK_R_RUN = [0, 1, 2, 3];
+const CUB_WALK_L_CALM = [5, 6, 7];
+const CUB_WALK_L_RUN = [4, 5, 6, 7];
+const CUB_DOWN_L = [0, 1];
+const CUB_DOWN_R = [2, 3];
+const CUB_UP_L = [4, 5];
+const CUB_UP_R = [6, 7];
+const CUB_WONDER_COLS = [0, 1, 3]; // Skips abrupt sitting frame col 2
 const WALK_SPEED = 66;
 const MIN_WEIGHT = 5;
 const MAX_WEIGHT = 100;
@@ -227,8 +237,9 @@ export class CreatureAISystem {
       hitRadius: Math.round(36 * initialGrowth),
       grabbed: false,
       stamina: 85,
-      // Facing direction: 'down' | 'up' | 'right' | 'left'
+      // Facing direction: 'down' | 'up' | 'right' | 'left' + horizontal tail-lock sign (-1 | 1)
       facingDir: 'down',
+      facingSign: 1,
       animRow: 0,
       animColOffset: 0,
       animTimer: 0,
@@ -900,6 +911,9 @@ export class CreatureAISystem {
     // Prevents flickering between horizontal/vertical rows near 45-degree diagonals.
     const adx = Math.abs(nx);
     const ady = Math.abs(ny);
+    if (adx > 0.2 && (ady <= adx * 1.45 || adx > 0.55)) {
+      c.facingSign = nx >= 0 ? 1 : -1;
+    }
     const prev = c.facingDir;
     if (prev === 'left' || prev === 'right') {
       if (ady > adx * 1.38) {
@@ -965,7 +979,7 @@ export class CreatureAISystem {
     // Stunned state (after Slap)
     if (c.phase === 'stunned') {
       c.stunTimer -= dt;
-      this._setAnim(c, 4, 0, dt, 6.5);
+      this._setWonderAnim(c, dt, 4.8);
       if (c.stunTimer <= 0) {
         this._enterWander(c);
       }
@@ -1034,9 +1048,9 @@ export class CreatureAISystem {
     if (c.phase === 'curious') {
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.9);
       if (arrived) {
-        this._setAnim(c, 4, 0, dt, 4.5);
+        this._setWonderAnim(c, dt, 3.4);
       } else {
-        this._setWalkAnim(c, dt, 8.5);
+        this._setWalkAnim(c, dt, 8.5, false);
       }
       if (c.stateTimer <= 0) {
         this._enterWander(c);
@@ -1054,7 +1068,7 @@ export class CreatureAISystem {
       c.targetX = burning.x;
       c.targetY = burning.y + 14;
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.18);
-      this._setWalkAnim(c, dt, 10.5);
+      this._setWalkAnim(c, dt, 10.5, false);
 
       if (arrived) {
         const saved = this.world.extinguishTreesInRadius
@@ -1092,7 +1106,7 @@ export class CreatureAISystem {
         }
       }
       const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 0.78);
-      this._setWalkAnim(c, dt, arrived ? 2.5 : 7.5);
+      this._setWalkAnim(c, dt, arrived ? 2.5 : 7.5, arrived);
       if (arrived || c.stateTimer <= 0) {
         this._beginNextDecision(c);
       }
@@ -1240,25 +1254,68 @@ export class CreatureAISystem {
     }
   }
 
-  _setWalkAnim(c, dt, fps) {
+  _setWalkAnim(c, dt, fps, isIdlePose = false) {
+    const isUrgent = c.phase === 'afraid' || c.phase === 'extinguish' || c.phase === 'follow_call';
+    const isCub = c.wolfForm === 'fourLegged';
+    const sign = c.facingSign < 0 ? -1 : 1;
+
     if (c.facingDir === 'down') {
-      this._setAnim(c, 0, 0, dt, fps);
-    } else if (c.facingDir === 'up') {
-      this._setAnim(c, 0, 4, dt, fps);
+      if (isCub) {
+        const cols = sign < 0 ? CUB_DOWN_L : CUB_DOWN_R;
+        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
+      } else {
+        this._setAnim(c, 0, 0, dt, isIdlePose ? 0 : fps);
+        if (isIdlePose) c.animFrame = 0;
+      }
+      return;
+    }
+
+    if (c.facingDir === 'up') {
+      if (isCub) {
+        const cols = sign < 0 ? CUB_UP_L : CUB_UP_R;
+        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
+      } else {
+        this._setAnim(c, 0, 4, dt, isIdlePose ? 0 : fps);
+        if (isIdlePose) c.animFrame = 0;
+      }
+      return;
+    }
+
+    // Horizontal walk: Right (cols 0..3) / Left (cols 4..7)
+    if (isCub) {
+      const cols =
+        c.facingDir === 'right'
+          ? isUrgent
+            ? CUB_WALK_R_RUN
+            : CUB_WALK_R_CALM
+          : isUrgent
+            ? CUB_WALK_L_RUN
+            : CUB_WALK_L_CALM;
+      this._setAnimSeq(c, 1, cols, dt, isUrgent ? 9.0 : 6.2, isIdlePose);
     } else {
       const colOffset = c.facingDir === 'right' ? 0 : 4;
-      if (c.wolfForm === 'fourLegged') {
-        // Cub Row 1 mixes side gallop [0,2] with 3/4 walk [1,3]; keep gaits pure so the head never teleports.
-        const isUrgent = c.phase === 'afraid' || c.phase === 'extinguish' || c.phase === 'follow_call';
-        c.animRow = 1;
-        c.animColOffset = colOffset;
-        c.animTimer += dt * (isUrgent ? fps * 1.1 : fps * 0.72);
-        const step = Math.floor(c.animTimer) % 2;
-        c.animFrame = isUrgent ? step * 2 : 1 + step * 2;
-      } else {
-        this._setAnim(c, 1, colOffset, dt, fps);
-      }
+      this._setAnim(c, 1, colOffset, dt, isIdlePose ? 0 : isUrgent ? 9.0 : 6.8);
+      if (isIdlePose) c.animFrame = 0;
     }
+  }
+
+  _setWonderAnim(c, dt, fps) {
+    if (c.wolfForm === 'fourLegged') {
+      this._setAnimSeq(c, 4, CUB_WONDER_COLS, dt, fps, false);
+    } else {
+      this._setAnim(c, 4, 0, dt, fps);
+    }
+  }
+
+  _setAnimSeq(c, row, cols, dt, fps, isIdlePose) {
+    c.animRow = row;
+    c.animColOffset = 0;
+    if (isIdlePose) {
+      c.animFrame = cols[0];
+      return;
+    }
+    c.animTimer += dt * fps;
+    c.animFrame = cols[Math.floor(c.animTimer) % cols.length];
   }
 
   _setAnim(c, row, colOffset, dt, fps) {

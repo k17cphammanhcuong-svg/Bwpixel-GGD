@@ -312,23 +312,37 @@ export class WorldSystem {
           }
         }
         if (valid.length >= 3) {
+          for (let i = 0; i < valid.length; i++) {
+            const vb = valid[i];
+            if (vb.type === 'boat' && (vb.x < 740 || vb.y < 890)) {
+              vb.x = 812;
+              vb.y = 912;
+            }
+          }
           gameState.world.buildings = valid;
           this._recomputeHousingCap();
         }
       }
 
       if (Array.isArray(parsed.farms) && parsed.farms.length > 0) {
+        const mappedSlots = [
+          { id: 'farm_1', x: 780, y: 712, w: 152, h: 80 },
+          { id: 'farm_2', x: 972, y: 712, w: 150, h: 80 },
+          { id: 'farm_3', x: 1142, y: 712, w: 146, h: 80 },
+          { id: 'farm_4', x: 1120, y: 648, w: 142, h: 42 },
+        ];
         const validFarms = [];
         for (let i = 0; i < parsed.farms.length && i < 4; i++) {
           const f = parsed.farms[i];
+          const slot = mappedSlots[i];
           if (f && typeof f.id === 'string' && Number.isFinite(f.x) && Number.isFinite(f.y)) {
             validFarms.push({
-              id: f.id,
-              x: f.x,
-              y: f.y,
-              w: 62,
-              h: 38,
-              growth: Number.isFinite(f.growth) ? Math.max(0, Math.min(1, f.growth)) : 0.3,
+              id: slot.id,
+              x: slot.x,
+              y: slot.y,
+              w: slot.w,
+              h: slot.h,
+              growth: Number.isFinite(f.growth) ? Math.max(0, Math.min(1, f.growth)) : 0.35,
               wateredTimer: 0,
             });
           }
@@ -707,6 +721,7 @@ export class WorldSystem {
    * where villagers frequently walk (Desire Paths).
    */
   stampPath(x, y) {
+    if (this._usingIslandMap) return;
     const pctx = this._pathStampCtx;
     if (!pctx) return;
     if (this.getIslandFactor(x, y) >= 0.85) return;
@@ -743,8 +758,8 @@ export class WorldSystem {
         entityType: 'building',
         type: 'shrine',
         spriteKey: 'shrine',
-        x: cx,
-        y: cy - 18,
+        x: 800,
+        y: 465,
         renderW: 78,
         renderH: 78,
         radius: 36,
@@ -757,8 +772,8 @@ export class WorldSystem {
         entityType: 'building',
         type: 'granary',
         spriteKey: 'granary',
-        x: cx - 108,
-        y: cy + 16,
+        x: 668,
+        y: 540,
         renderW: 84,
         renderH: 76,
         radius: 38,
@@ -771,8 +786,8 @@ export class WorldSystem {
         entityType: 'building',
         type: 'house',
         spriteKey: 'house',
-        x: cx + 104,
-        y: cy + 10,
+        x: 936,
+        y: 518,
         renderW: 72,
         renderH: 78,
         radius: 34,
@@ -785,8 +800,8 @@ export class WorldSystem {
         entityType: 'building',
         type: 'house',
         spriteKey: 'house',
-        x: cx + 32,
-        y: cy + 94,
+        x: 675,
+        y: 345,
         renderW: 72,
         renderH: 78,
         radius: 34,
@@ -799,10 +814,10 @@ export class WorldSystem {
         entityType: 'building',
         type: 'boat',
         spriteKey: 'boat',
-        x: cx - 125,
-        y: cy + 355,
-        renderW: 72,
-        renderH: 60,
+        x: 812,
+        y: 912,
+        renderW: 76,
+        renderH: 62,
         radius: 30,
         built: true,
         progress: 100,
@@ -832,19 +847,19 @@ export class WorldSystem {
     farms.push(
       {
         id: 'farm_1',
-        x: cx - 122,
-        y: cy + 92,
-        w: 62,
-        h: 38,
+        x: 780,
+        y: 712,
+        w: 152,
+        h: 80,
         growth: 0.72,
         wateredTimer: 0,
       },
       {
         id: 'farm_2',
-        x: cx - 196,
-        y: cy + 44,
-        w: 62,
-        h: 38,
+        x: 972,
+        y: 712,
+        w: 150,
+        h: 80,
         growth: 0.38,
         wateredTimer: 0,
       }
@@ -931,22 +946,22 @@ export class WorldSystem {
       if ((windmill && windmill.built) || gameState.village.villagers.length >= 8) {
         farms.push({
           id: 'farm_3',
-          x: cx - 196,
-          y: cy + 98,
-          w: 62,
-          h: 38,
-          growth: 0.2,
+          x: 1142,
+          y: 712,
+          w: 146,
+          h: 80,
+          growth: 0.25,
           wateredTimer: 0,
         });
       }
     } else if (farms.length === 3 && gameState.village.villagers.length >= 11) {
       farms.push({
         id: 'farm_4',
-        x: cx - 64,
-        y: cy + 140,
-        w: 62,
-        h: 38,
-        growth: 0.2,
+        x: 1120,
+        y: 648,
+        w: 142,
+        h: 42,
+        growth: 0.25,
         wateredTimer: 0,
       });
     }
@@ -965,33 +980,33 @@ export class WorldSystem {
   }
 
   _spawnInitialResources() {
-    const { cx, cy } = gameState.world.island;
     const placements = [
-      // Near village (inside initial Influence Ring so player can grab right away)
-      { variant: 'oak', x: cx - 175, y: cy - 55 },
-      { variant: 'oak', x: cx + 170, y: cy - 65 },
-      { variant: 'pine', x: cx - 48, y: cy - 118 },
-      { variant: 'stone', x: cx + 145, y: cy + 88 },
-      { variant: 'food', x: cx - 165, y: cy + 68 },
-      { variant: 'food', x: cx + 115, y: cy - 52 },
-      // Western Forest (outer biome — Wolf can fetch or expand Influence Ring to reach!)
-      { variant: 'oak', x: cx - 340, y: cy - 110 },
-      { variant: 'oak', x: cx - 410, y: cy + 25 },
-      { variant: 'oak', x: cx - 295, y: cy + 145 },
-      { variant: 'pine', x: cx - 390, y: cy - 175 },
-      { variant: 'pine', x: cx - 260, y: cy - 210 },
-      { variant: 'pine', x: cx - 445, y: cy + 120 },
+      // Near village (accessible right away inside Influence Ring)
+      { variant: 'oak', x: 560, y: 390 },
+      { variant: 'oak', x: 1030, y: 405 },
+      { variant: 'pine', x: 750, y: 300 },
+      { variant: 'stone', x: 1215, y: 445 },
+      { variant: 'food', x: 735, y: 585 },
+      { variant: 'food', x: 878, y: 590 },
+      // Western Forest (beside waterfall stream & lake)
+      { variant: 'oak', x: 465, y: 285 },
+      { variant: 'oak', x: 435, y: 365 },
+      { variant: 'oak', x: 495, y: 475 },
+      { variant: 'pine', x: 525, y: 575 },
+      { variant: 'pine', x: 585, y: 655 },
+      { variant: 'oak', x: 555, y: 745 },
       // Northern Pine Ridge
-      { variant: 'pine', x: cx + 80, y: cy - 235 },
-      { variant: 'oak', x: cx + 225, y: cy - 195 },
-      // Eastern Crystal Quarry
-      { variant: 'stone', x: cx + 335, y: cy - 85 },
-      { variant: 'stone', x: cx + 410, y: cy + 35 },
-      { variant: 'stone', x: cx + 310, y: cy + 150 },
-      { variant: 'stone', x: cx + 210, y: cy + 215 },
-      // Southern Meadow
-      { variant: 'oak', x: cx - 70, y: cy + 225 },
-      { variant: 'food', x: cx + 115, y: cy + 195 },
+      { variant: 'pine', x: 645, y: 235 },
+      { variant: 'oak', x: 920, y: 230 },
+      { variant: 'pine', x: 1045, y: 225 },
+      // Eastern Crystal Quarry Cliff
+      { variant: 'stone', x: 1275, y: 360 },
+      { variant: 'stone', x: 1355, y: 335 },
+      { variant: 'stone', x: 1395, y: 440 },
+      { variant: 'stone', x: 1325, y: 525 },
+      { variant: 'stone', x: 1385, y: 565 },
+      // Farm / Granary food sack
+      { variant: 'food', x: 632, y: 602 },
     ];
 
     const list = gameState.world.resources;
@@ -2360,11 +2375,88 @@ export class WorldSystem {
     }
   }
 
-  render(ctx) {
-    // 1. Static cached pixel-art island terrain (with worn desire paths)
-    if (this.terrainCanvas) {
-      ctx.drawImage(this.terrainCanvas, 0, 0);
+  _renderIslandMap(ctx) {
+    const mapImg = gameState.assets.images.island_map;
+    if (!mapImg || !mapImg.complete || mapImg.naturalWidth <= 0) {
+      if (this.terrainCanvas) {
+        ctx.drawImage(this.terrainCanvas, 0, 0);
+      }
+      return false;
     }
+
+    // Dynamic ocean edge RGB matched to island_map.webp corners (Day / Alignment shift)
+    const align = gameState.belief.alignment || 0;
+    const evilRatio = align < -15 ? Math.min(1, (-align - 15) / 85) : 0;
+    const nightF = this._getNightFactor();
+
+    let r = 25;
+    let g = 86;
+    let b = 136;
+    if (nightF > 0.01) {
+      const nt = nightF * 0.45;
+      r = Math.round(r + (10 - r) * nt);
+      g = Math.round(g + (34 - g) * nt);
+      b = Math.round(b + (64 - b) * nt);
+    }
+    if (evilRatio > 0.01) {
+      const et = evilRatio * 0.35;
+      r = Math.round(r + (22 - r) * et);
+      g = Math.round(g + (26 - g) * et);
+      b = Math.round(b + (48 - b) * et);
+    }
+    const edgeSolid = `rgb(${r},${g},${b})`;
+    const edgeZero = `rgba(${r},${g},${b},0)`;
+
+    // 1. Seamless infinite ocean background for wide zooms / ultra-wide screens
+    ctx.fillStyle = edgeSolid;
+    ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+
+    // 2. Cover-scaled pixel-art island_map.webp centered in WORLD_WIDTH x WORLD_HEIGHT
+    const scale = Math.max(WORLD_WIDTH / mapImg.naturalWidth, WORLD_HEIGHT / mapImg.naturalHeight);
+    const drawW = Math.round(mapImg.naturalWidth * scale);
+    const drawH = Math.round(mapImg.naturalHeight * scale);
+    const drawX = Math.round((WORLD_WIDTH - drawW) * 0.5);
+    const drawY = Math.round((WORLD_HEIGHT - drawH) * 0.5);
+
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(mapImg, drawX, drawY, drawW, drawH);
+
+    // 3. Soft edge feather gradients so map edges vanish completely into the infinite ocean
+    const fx = Math.round(drawW * 0.075);
+    const fy = Math.round(drawH * 0.085);
+
+    const gLeft = ctx.createLinearGradient(drawX, 0, drawX + fx, 0);
+    gLeft.addColorStop(0, edgeSolid);
+    gLeft.addColorStop(1, edgeZero);
+    ctx.fillStyle = gLeft;
+    ctx.fillRect(drawX - 2, drawY - 2, fx + 4, drawH + 4);
+
+    const gRight = ctx.createLinearGradient(drawX + drawW, 0, drawX + drawW - fx, 0);
+    gRight.addColorStop(0, edgeSolid);
+    gRight.addColorStop(1, edgeZero);
+    ctx.fillStyle = gRight;
+    ctx.fillRect(drawX + drawW - fx - 2, drawY - 2, fx + 4, drawH + 4);
+
+    const gTop = ctx.createLinearGradient(0, drawY, 0, drawY + fy);
+    gTop.addColorStop(0, edgeSolid);
+    gTop.addColorStop(1, edgeZero);
+    ctx.fillStyle = gTop;
+    ctx.fillRect(drawX - 2, drawY - 2, drawW + 4, fy + 4);
+
+    const gBottom = ctx.createLinearGradient(0, drawY + drawH, 0, drawY + drawH - fy);
+    gBottom.addColorStop(0, edgeSolid);
+    gBottom.addColorStop(1, edgeZero);
+    ctx.fillStyle = gBottom;
+    ctx.fillRect(drawX - 2, drawY + drawH - fy - 2, drawW + 4, fy + 4);
+    ctx.restore();
+
+    return true;
+  }
+
+  render(ctx) {
+    // 1. Hand-painted pixel-art island_map.webp blended into infinite ocean (fallback: terrainCanvas)
+    this._usingIslandMap = this._renderIslandMap(ctx);
 
     // 2. Animated ocean wave glints
     this._renderWaves(ctx);
@@ -2378,7 +2470,7 @@ export class WorldSystem {
     // 2b. Soft drifting 3-lobe cloud shadows over the island
     this._renderClouds(ctx);
 
-    // 2c. Pixel-art village farm plots (tilled soil -> green shoots -> swaying golden grain)
+    // 2c. Village farm plots (swaying golden wheat blended into terraced soil!)
     this._renderFarms(ctx);
 
     // 3. Influence Ring on ground around the Shrine
@@ -2451,7 +2543,8 @@ export class WorldSystem {
     if (!farms || farms.length === 0) return;
 
     const isWinter = gameState.season && gameState.season.name === 'winter';
-    const sway = Math.sin(gameState.time * 3.2) * 1.5;
+    const hasMap = Boolean(this._usingIslandMap);
+    const t = gameState.time;
 
     ctx.save();
     for (let i = 0; i < farms.length; i++) {
@@ -2459,113 +2552,126 @@ export class WorldSystem {
       const left = Math.round(f.x - f.w * 0.5);
       const top = Math.round(f.y - f.h * 0.5);
 
-      // Soft cast shadow under fence
-      ctx.fillStyle = 'rgba(12, 28, 18, 0.25)';
-      ctx.fillRect(left - 2, top + f.h + 1, f.w + 6, 4);
+      if (hasMap) {
+        // Blend cleanly onto island_map.webp's pre-drawn terraced farmland soil
+        if (f.wateredTimer > 0) {
+          ctx.fillStyle = 'rgba(28, 18, 10, 0.34)';
+          ctx.fillRect(left + 2, top + 2, f.w - 4, f.h - 4);
+        } else if (isWinter) {
+          ctx.fillStyle = 'rgba(232, 245, 255, 0.28)';
+          ctx.fillRect(left + 2, top + 2, f.w - 4, f.h - 4);
+        }
+      } else {
+        // Fallback bed & fence when island_map.webp is unavailable
+        ctx.fillStyle = 'rgba(12, 28, 18, 0.25)';
+        ctx.fillRect(left - 2, top + f.h + 1, f.w + 6, 4);
+        ctx.fillStyle = f.wateredTimer > 0 ? '#3c2413' : '#56361c';
+        ctx.fillRect(left - 1, top - 1, f.w + 2, f.h + 2);
+        ctx.fillStyle = f.wateredTimer > 0 ? '#4e321c' : '#734b28';
+        ctx.fillRect(left, top, f.w, f.h);
+      }
 
-      // Soil bed with darker outer rim
-      ctx.fillStyle = f.wateredTimer > 0 ? '#3c2413' : '#56361c';
-      ctx.fillRect(left - 1, top - 1, f.w + 2, f.h + 2);
-      ctx.fillStyle = f.wateredTimer > 0 ? '#4e321c' : '#734b28';
-      ctx.fillRect(left, top, f.w, f.h);
+      // Dynamic wind-wave crop rows sized to fit terraced farmland beds cleanly
+      const rows = Math.max(2, Math.round(f.h / 18));
+      const cols = Math.max(6, Math.round((f.w - 14) / 14));
+      const rowStep = (f.h - 10) / rows;
+      const colStep = (f.w - 16) / cols;
 
-      // 4 shaded plowed soil furrows + multi-tone crops
-      for (let row = 0; row < 4; row++) {
-        const ry = top + 5 + row * 9;
-        // Highlight ridge + dark furrow trough
-        ctx.fillStyle = f.wateredTimer > 0 ? '#5c3c22' : '#855832';
-        ctx.fillRect(left + 3, ry - 1, f.w - 6, 2);
-        ctx.fillStyle = f.wateredTimer > 0 ? '#341f10' : '#4e3018';
-        ctx.fillRect(left + 3, ry + 1, f.w - 6, 3);
+      for (let row = 0; row < rows; row++) {
+        const ry = Math.round(top + 10 + row * rowStep);
+
+        if (!hasMap) {
+          ctx.fillStyle = f.wateredTimer > 0 ? '#5c3c22' : '#855832';
+          ctx.fillRect(left + 3, ry - 1, f.w - 6, 2);
+          ctx.fillStyle = f.wateredTimer > 0 ? '#341f10' : '#4e3018';
+          ctx.fillRect(left + 3, ry + 1, f.w - 6, 3);
+        }
 
         if (f.growth >= 0.12) {
           const isRipe = f.growth >= 1;
           const isSprout = f.growth < 0.6;
-          const stalkH = isRipe ? 8 : isSprout ? 3 : 6;
-          const dx = isRipe ? Math.round(sway) : 0;
+          const stalkH = isRipe ? 10 : isSprout ? 4 : 7;
 
-          for (let col = 0; col < 7; col++) {
-            const cx = left + 6 + col * 8 + dx;
+          for (let col = 0; col < cols; col++) {
+            const baseX = Math.round(left + 8 + col * colStep);
             const stagger = (col + row) % 2;
-            // Base stalk shadow / leaf
+            const wave = Math.sin(t * 3.1 + baseX * 0.035 + row * 0.7);
+            const dx = isRipe ? Math.round(wave * 1.8) : Math.round(wave * 0.7);
+            const cx = baseX + dx;
+
+            // Ground stalk contact shadow
+            ctx.fillStyle = 'rgba(20, 12, 6, 0.25)';
+            ctx.fillRect(baseX, ry + 1, 5, 2);
+
+            // Base stalk / lower leaf
             ctx.fillStyle = isWinter
               ? '#90a4ae'
               : isRipe
-                ? '#c89626'
+                ? '#c48f1e'
                 : isSprout
-                  ? '#5ba832'
-                  : '#3c8c2a';
-            ctx.fillRect(cx, ry - stalkH + 2 + stagger, 4, stalkH);
+                  ? '#4ea128'
+                  : '#348224';
+            ctx.fillRect(baseX, ry - stalkH + 2 + stagger, 4, stalkH);
 
-            // Bright crown / drooping golden wheat ear
+            // Upper stalk leaning in the breeze + drooping golden wheat ear
             ctx.fillStyle = isWinter
               ? '#eceff1'
               : isRipe
-                ? '#f6cb48'
+                ? '#f4c542'
                 : isSprout
                   ? '#8bd852'
                   : '#66bb40';
-            ctx.fillRect(cx, ry - stalkH + 1 + stagger, 3, Math.max(2, stalkH - 2));
+            ctx.fillRect(cx, ry - stalkH + stagger, 4, Math.max(3, stalkH - 2));
 
             if (isRipe && !isWinter) {
-              ctx.fillStyle = '#fff5ad';
-              ctx.fillRect(cx + 1 + (sway > 0 ? 1 : 0), ry - stalkH + stagger, 3, 2);
+              ctx.fillStyle = '#fff3a1';
+              ctx.fillRect(cx + 1, ry - stalkH - 1 + stagger, 3, 2);
             }
           }
         }
       }
 
-      // Crisp pixel wooden post-and-rail fence around the plot
-      ctx.fillStyle = '#795030';
-      ctx.fillRect(left - 3, top - 3, f.w + 6, 2);
-      ctx.fillRect(left - 3, top + f.h + 1, f.w + 6, 2);
-      ctx.fillRect(left - 3, top - 2, 2, f.h + 4);
-      ctx.fillRect(left + f.w + 1, top - 2, 2, f.h + 4);
-      ctx.fillStyle = '#a67449';
-      ctx.fillRect(left - 3, top - 3, f.w + 6, 1);
-
-      // 4 sturdy corner fence posts + mid-rail posts
-      ctx.fillStyle = '#5d3a1e';
-      ctx.fillRect(left - 4, top - 6, 4, 6);
-      ctx.fillRect(left + f.w, top - 6, 4, 6);
-      ctx.fillRect(left - 4, top + f.h - 2, 4, 6);
-      ctx.fillRect(left + f.w, top + f.h - 2, 4, 6);
-      ctx.fillStyle = '#b9885a';
-      ctx.fillRect(left - 3, top - 6, 2, 2);
-      ctx.fillRect(left + f.w + 1, top - 6, 2, 2);
-
-      // Cute pixel Scarecrow standing on the unobstructed upper-left corner of farm_1 & farm_3
-      if (i % 2 === 0) {
-        const scX = left + 8;
-        const scY = top - 2;
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
-        ctx.fillRect(scX - 5, scY, 10, 3); // Ground shadow
-        ctx.fillStyle = '#4e342e';
-        ctx.fillRect(scX - 1, scY - 14, 2, 15); // Pole
-        ctx.fillRect(scX - 7, scY - 10, 14, 2); // Cross arms
-        ctx.fillStyle = '#e65100';
-        ctx.fillRect(scX - 4, scY - 11, 8, 7); // Tunic
-        ctx.fillStyle = '#ff9800';
-        ctx.fillRect(scX - 3, scY - 10, 4, 4); // Tunic highlight
-        ctx.fillStyle = '#ffd54f';
-        ctx.fillRect(scX - 3, scY - 16, 6, 5); // Straw head
-        ctx.fillStyle = '#5d4037';
-        ctx.fillRect(scX - 6, scY - 17, 12, 2); // Hat brim
-        ctx.fillStyle = '#8d6e4c';
-        ctx.fillRect(scX - 4, scY - 21, 8, 4); // Hat crown
-        ctx.fillStyle = '#d84315';
-        ctx.fillRect(scX - 4, scY - 18, 8, 1); // Red hat band
+      if (!hasMap) {
+        // Fallback wooden post-and-rail fence
+        ctx.fillStyle = '#795030';
+        ctx.fillRect(left - 3, top - 3, f.w + 6, 2);
+        ctx.fillRect(left - 3, top + f.h + 1, f.w + 6, 2);
+        ctx.fillRect(left - 3, top - 2, 2, f.h + 4);
+        ctx.fillRect(left + f.w + 1, top - 2, 2, f.h + 4);
       }
 
-      // Subtle status border when ripe or freshly watered
+      // Cute pixel Scarecrow guarding farm_1 and farm_2 corners
+      if (i === 0 || i === 1) {
+        const scX = left + (i === 0 ? 10 : f.w - 10);
+        const scY = top + 2;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
+        ctx.fillRect(scX - 5, scY, 10, 3);
+        ctx.fillStyle = '#4e342e';
+        ctx.fillRect(scX - 1, scY - 14, 2, 15);
+        ctx.fillRect(scX - 7, scY - 10, 14, 2);
+        ctx.fillStyle = '#e65100';
+        ctx.fillRect(scX - 4, scY - 11, 8, 7);
+        ctx.fillStyle = '#ff9800';
+        ctx.fillRect(scX - 3, scY - 10, 4, 4);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(scX - 3, scY - 16, 6, 5);
+        ctx.fillStyle = '#5d4037';
+        ctx.fillRect(scX - 6, scY - 17, 12, 2);
+        ctx.fillStyle = '#8d6e4c';
+        ctx.fillRect(scX - 4, scY - 21, 8, 4);
+        ctx.fillStyle = '#d84315';
+        ctx.fillRect(scX - 4, scY - 18, 8, 1);
+      }
+
+      // Subtle glowing harvest/watered status frame
       if (f.growth >= 1 && !isWinter) {
         ctx.strokeStyle = 'rgba(255, 232, 115, 0.72)';
         ctx.lineWidth = 1.5;
-        ctx.strokeRect(left - 3, top - 3, f.w + 6, f.h + 6);
+        ctx.strokeRect(left, top, f.w, f.h);
       } else if (f.wateredTimer > 0) {
-        ctx.strokeStyle = 'rgba(128, 222, 255, 0.62)';
+        ctx.strokeStyle = 'rgba(128, 222, 255, 0.58)';
         ctx.lineWidth = 1;
-        ctx.strokeRect(left - 3, top - 3, f.w + 6, f.h + 6);
+        ctx.strokeRect(left, top, f.w, f.h);
       }
     }
     ctx.restore();
@@ -2653,20 +2759,20 @@ export class WorldSystem {
     const s = gameState.season;
     const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
 
-    // 1 subtle full-world seasonal tint (alpha <= 0.12 baked into overlayColor)
+    // 1 subtle full-world seasonal tint (covers infinite ocean so wide zooms never show a seam)
     if (cfg.overlayColor) {
       ctx.fillStyle = cfg.overlayColor;
-      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
     }
 
     // Subtle Alignment World Shift (Good: sunlit gold, Evil: dark crimson/violet haze)
     const align = gameState.belief.alignment;
     if (align > 40) {
       ctx.fillStyle = 'rgba(255, 240, 150, 0.06)';
-      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
     } else if (align < -40) {
       ctx.fillStyle = 'rgba(95, 22, 42, 0.09)';
-      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
     }
 
     // Gentle Day/Dusk/Night wash (max alpha 0.17 so pixel art stays clear on mobile)
@@ -2675,7 +2781,7 @@ export class WorldSystem {
       ctx.save();
       ctx.globalAlpha = Math.min(0.17, night * 0.17);
       ctx.fillStyle = '#0e1d3a';
-      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
       ctx.restore();
 
       // Warm lantern glows on built houses, shrine, and wonder at night
