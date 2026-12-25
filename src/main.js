@@ -32,6 +32,8 @@ const ASSET_MANIFEST = {
   villager_male: './assets/villager_male.png',
   villager_female: './assets/villager_female.png',
   snow_wolf: './assets/snow_wolf_master_4frames.webp',
+  snow_wolf_cub: './assets/wolf_good_master_4frames_v2.webp',
+  kraken: './assets/kraken.webp',
 };
 
 function loadAssets(manifest) {
@@ -171,6 +173,21 @@ async function bootstrap() {
     godHandSystem,
     hudUI,
   };
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+  const tryLandscape = () => {
+    try {
+      const orient = window.screen && window.screen.orientation;
+      if (orient && typeof orient.lock === 'function') {
+        orient.lock('landscape').catch(() => {});
+      }
+    } catch {
+      // Expected on iOS Safari / desktop browsers
+    }
+  };
+  window.addEventListener('pointerdown', tryLandscape, { once: true, passive: true });
 }
 
 bootstrap();

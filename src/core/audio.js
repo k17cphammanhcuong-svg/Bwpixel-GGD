@@ -54,6 +54,7 @@ export class AudioSystem {
       eventBus.on('CREATURE_SLAPPED', () => this.playSlap()),
       eventBus.on('CREATURE_SCARED_VILLAGER', () => this.playRoar()),
       eventBus.on('CREATURE_EXTINGUISHED', () => this.playHeal()),
+      eventBus.on('CREATURE_EVOLVED', () => this.playFanfare()),
       eventBus.on('CREATURE_CONFUSED', () => this.playConfused()),
       eventBus.on('CREATURE_LEARNED', (p) => {
         if (p && p.delta > 0) this.playSoftPing(NOTE.A5);

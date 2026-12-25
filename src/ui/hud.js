@@ -11,6 +11,15 @@ import { gameState } from '../core/gameState.js';
  * - Zero allocations per frame.
  */
 
+const TUTORIAL_STORAGE_KEY = 'bw2_pixel_tutorial_done_v1';
+const TUTORIAL_FAILSAFE_SEC = 25;
+const TUTORIAL_STEPS = [
+  '1/4: Kéo tài nguyên thả vào Kho / Công trình',
+  '2/4: Xoa đầu hoặc tát Sói Trắng',
+  '3/4: Giữ chuột phải / kéo đất trống vẽ phép',
+  '4/4: Chạm đúp đất trống để gọi Sói',
+];
+
 export class HudUI {
   /**
    * @param {import('../core/audio.js').AudioSystem} [audioSystem]
@@ -23,27 +32,74 @@ export class HudUI {
     this._guideAutoDismissed = false;
     this._unsubs = [];
 
+    // Non-blocking 4-step tutorial state
+    this._tutStep = -1;
+    this._tutTimer = 0;
+
     // Cached hit rects for the two tiny utility icons (updated in render)
     this._helpRect = { x: 14, y: 52, w: 26, h: 26 };
     this._muteRect = { x: 46, y: 52, w: 26, h: 26 };
     this._resetRect = { x: 14, y: 162, w: 68, h: 20 };
   }
 
+  _loadTutorialDone() {
+    try {
+      return typeof localStorage !== 'undefined' && localStorage.getItem(TUTORIAL_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  _markTutorialDone() {
+    this._tutStep = -1;
+    this._tutTimer = 0;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(TUTORIAL_STORAGE_KEY, '1');
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  _advanceTutorialFrom(expectedStep) {
+    if (this._tutStep !== expectedStep) return;
+    if (expectedStep + 1 >= TUTORIAL_STEPS.length) {
+      this._markTutorialDone();
+    } else {
+      this._tutStep = expectedStep + 1;
+      this._tutTimer = TUTORIAL_FAILSAFE_SEC;
+    }
+  }
+
   init() {
     this.destroy();
+    if (!this._loadTutorialDone()) {
+      this._tutStep = 0;
+      this._tutTimer = TUTORIAL_FAILSAFE_SEC;
+    } else {
+      this._tutStep = -1;
+    }
+
     this._unsubs = [
+      eventBus.on('village:resourceDelivered', () => this._advanceTutorialFrom(0)),
+      eventBus.on('CREATURE_PETTED', () => this._advanceTutorialFrom(1)),
+      eventBus.on('CREATURE_SLAPPED', () => this._advanceTutorialFrom(1)),
       eventBus.on('MIRACLE_CAST', () => {
         if (!this._guideAutoDismissed) {
           this._guideAutoDismissed = true;
           this._showGuide = false;
         }
+        this._advanceTutorialFrom(2);
       }),
       eventBus.on('CAMPFIRE_CREATED', () => {
         if (!this._guideAutoDismissed) {
           this._guideAutoDismissed = true;
           this._showGuide = false;
         }
+        this._advanceTutorialFrom(2);
       }),
+      eventBus.on('GODHAND_CALL_WOLF', () => this._advanceTutorialFrom(3)),
     ];
   }
 
@@ -81,6 +137,7 @@ export class HudUI {
             localStorage.removeItem('bw2_pixel_season_v1');
             localStorage.removeItem('bw2_pixel_creature_weights_v1');
             localStorage.removeItem('bw2_pixel_creature_meta_v1');
+            localStorage.removeItem(TUTORIAL_STORAGE_KEY);
           }
           if (typeof window !== 'undefined' && window.location) {
             window.location.reload();
@@ -99,6 +156,14 @@ export class HudUI {
     const belief = gameState.belief;
     this._displayMana += (belief.mana - this._displayMana) * Math.min(1, dt * 8);
     this._displayAlignment += (belief.alignment - this._displayAlignment) * Math.min(1, dt * 8);
+
+    // Fail-safe auto-advance so players never get stuck on a tutorial tip
+    if (this._tutStep >= 0) {
+      this._tutTimer -= dt;
+      if (this._tutTimer <= 0) {
+        this._advanceTutorialFrom(this._tutStep);
+      }
+    }
   }
 
   render(ctx) {
@@ -262,7 +327,32 @@ export class HudUI {
     // --- 4. Compact Season Badge (icon + progress ring + year) next to Population ---
     this._renderSeasonBadge(ctx, popX - 8 - seasonW, popY, seasonW, popH);
 
+    // --- 5. Non-blocking 4-step Tutorial Toast (only shown until completed) ---
+    if (this._tutStep >= 0 && this._tutStep < TUTORIAL_STEPS.length) {
+      this._renderTutorialToast(ctx, width, padY + 42);
+    }
+
     ctx.restore();
+  }
+
+  _renderTutorialToast(ctx, viewW, y) {
+    const text = TUTORIAL_STEPS[this._tutStep];
+    ctx.font = 'bold 11px monospace';
+    const textW = ctx.measureText ? ctx.measureText(text).width : text.length * 6.5;
+    const w = Math.min(viewW - 32, Math.max(190, Math.round(textW + 24)));
+    const h = 24;
+    const x = Math.round((viewW - w) * 0.5);
+
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.8)';
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = 'rgba(255, 232, 130, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff8e1';
+    ctx.fillText(text, x + w * 0.5, y + h * 0.5 + 1);
   }
 
   _renderTinyIconBtn(ctx, rect, active, label) {

@@ -42,6 +42,7 @@ const BASE_PUNISH = -22;
 const MIN_GROWTH = 0.72;
 const MAX_GROWTH = 1.45;
 const INITIAL_GROWTH = 0.76;
+const EVOLVE_GROWTH_THRESHOLD = 1.08; // < 1.08: 4-legged cub | >= 1.08: 2-legged guardian wolf
 const INITIAL_MOOD = 0.62;
 const WEIGHTS_STORAGE_KEY = 'bw2_pixel_creature_weights_v1';
 const META_STORAGE_KEY = 'bw2_pixel_creature_meta_v1';
@@ -165,12 +166,29 @@ export class CreatureAISystem {
 
   _addGrowth(c, amount) {
     if (!c || amount <= 0) return;
+    const prev = c.growth;
     const next = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, c.growth + amount));
     if (next > c.growth + 0.0005) {
       c.growth = next;
       c.renderW = Math.round(104 * c.growth);
       c.renderH = Math.round(70 * c.growth);
       c.hitRadius = Math.round(36 * c.growth);
+
+      // Biological form shift (strictly growth-driven, NO RPG Level/EXP!)
+      if (prev < EVOLVE_GROWTH_THRESHOLD && next >= EVOLVE_GROWTH_THRESHOLD && c.wolfForm !== 'twoLegged') {
+        c.wolfForm = 'twoLegged';
+        c.spriteKey = 'snow_wolf';
+        c.scaleX = 1.24;
+        c.scaleY = 0.82;
+        c.happyTimer = 2.4;
+        this.world.spawnSpark(c.x, c.y - c.renderH * 0.5, '#ffe885');
+        this.world.spawnSpark(c.x - 20, c.y - c.renderH * 0.7, '#80f5ff');
+        this.world.spawnSpark(c.x + 20, c.y - c.renderH * 0.7, '#80f5ff');
+        this.world.spawnDust(c.x, c.y, 12, '#fff8c4');
+        this.world.spawnHeart(c.x, c.y - c.renderH);
+        eventBus.emit('CREATURE_EVOLVED', { x: c.x, y: c.y, form: 'twoLegged', growth: next });
+      }
+
       this._saveMeta(c.growth, c.mood);
     }
   }
@@ -188,11 +206,13 @@ export class CreatureAISystem {
     const initialWeights = this._loadWeights();
     const meta = this._loadMeta();
     const initialGrowth = meta.growth;
+    const initialForm = initialGrowth >= EVOLVE_GROWTH_THRESHOLD ? 'twoLegged' : 'fourLegged';
 
     gameState.creature = {
       id: 'wolf_white',
       entityType: 'creature',
-      spriteKey: 'snow_wolf',
+      wolfForm: initialForm,
+      spriteKey: initialForm === 'twoLegged' ? 'snow_wolf' : 'snow_wolf_cub',
       x: cx + 76,
       y: cy - 58,
       z: 0,
@@ -876,9 +896,20 @@ export class CreatureAISystem {
       c.y += (iy / ilen) * sizeSpeed * dt;
     }
 
-    if (Math.abs(nx) > Math.abs(ny)) {
+    // Direction hysteresis (ported from Bw2pixel-RPG/js/snow_wolf_animator.js)
+    // Prevents flickering between horizontal/vertical rows near 45-degree diagonals.
+    const adx = Math.abs(nx);
+    const ady = Math.abs(ny);
+    const prev = c.facingDir;
+    if (prev === 'left' || prev === 'right') {
+      if (ady > adx * 1.38) {
+        c.facingDir = ny >= 0 ? 'down' : 'up';
+      } else if (adx > 0.22) {
+        c.facingDir = nx >= 0 ? 'right' : 'left';
+      }
+    } else if (adx > ady * 1.38) {
       c.facingDir = nx >= 0 ? 'right' : 'left';
-    } else {
+    } else if (ady > 0.22) {
       c.facingDir = ny >= 0 ? 'down' : 'up';
     }
 
@@ -1278,8 +1309,8 @@ export class CreatureAISystem {
     }
     ctx.restore();
 
-    // 2. White Wolf sprite frame scaled smoothly by c.growth
-    const img = gameState.assets.images[c.spriteKey];
+    // 2. White Wolf sprite frame scaled smoothly by c.growth (cub 4-legged -> adult 2-legged)
+    const img = gameState.assets.images[c.spriteKey] || gameState.assets.images.snow_wolf;
     const drawX = Math.round(c.x);
     const drawY = Math.round(c.y - happyBounce + sadDroop);
 

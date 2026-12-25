@@ -206,6 +206,29 @@ export function createInitialGameState() {
         timer: 0,
         duration: 1.1,
       },
+      // Pre-allocated Desire Flag slots (zero GC, ported from RPG computeVillageDesires)
+      desires: [
+        { active: false, kind: 'food', urgent: false, x: 0, y: 0, color: '#ffd54f' },
+        { active: false, kind: 'housing', urgent: false, x: 0, y: 0, color: '#9ce8ff' },
+        { active: false, kind: 'materials', urgent: false, x: 0, y: 0, color: '#e6b87a' },
+        { active: false, kind: 'faith', urgent: false, x: 0, y: 0, color: '#80f5ff' },
+      ],
+      // Single pre-allocated Village Whisper slot (atmospheric villager thoughts)
+      whisper: {
+        active: false,
+        villagerId: null,
+        text: '',
+        timer: 0,
+        maxTimer: 3.8,
+        cooldown: 8,
+        tone: 'neutral', // 'good' | 'evil' | 'neutral'
+      },
+      // Atmospheric Kraken cameo during Storm event (strictly NO HP / NO combat)
+      kraken: {
+        rise: 0, // 0 = hidden beneath ocean, 1 = visible offshore
+        x: WORLD_WIDTH - 190,
+        y: WORLD_HEIGHT - 125,
+      },
     },
     season: {
       index: 0,

@@ -23,6 +23,30 @@ const PIXEL_TILE = 5;
 const DELIVERY_RADIUS = 74;
 const VILLAGE_SAVE_KEY = 'bw2_pixel_village_save_v1';
 const SEASON_STORAGE_KEY = 'bw2_pixel_season_v1';
+const TUTORIAL_STORAGE_KEY = 'bw2_pixel_tutorial_done_v1';
+
+const WHISPER_GOOD = [
+  'Thần luôn chở che!',
+  'Mùa màng tốt quá...',
+  'Sói hiền thật đấy!',
+  'Tạ ơn ánh sáng!',
+];
+const WHISPER_EVIL = [
+  'Đáng sợ quá...',
+  'Mau làm kẻo bị phạt!',
+  'Bầu trời tối sầm...',
+  'Đừng lại gần Sói!',
+];
+const WHISPER_WINTER = [
+  'Lạnh quá, cần lửa!',
+  'Kho còn đủ ăn không?',
+];
+const WHISPER_NEUTRAL = [
+  'Gió biển mát thật.',
+  'Sắp gặt lúa rồi!',
+  'Thêm nhà mới nào.',
+  'Đêm nay nhiều đom đóm.',
+];
 
 const RESOURCE_DEFS = {
   oak: {
@@ -94,8 +118,15 @@ export class WorldSystem {
     this._seasonPayload = { index: 0, name: 'spring', year: 1, moisture: 0.7 };
     this._passiveBeliefPayload = { villager: null, amount: 2 };
 
+    // Pre-allocated 7-point jagged lightning bolt buffer (ported from RPG proton_lightning.js)
+    this._boltPts = [
+      { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 },
+      { x: 0, y: 0 }, { x: 0, y: 0 }, { x: 0, y: 0 },
+    ];
+
     this._seasonSaveTimer = 0;
     this._autoSaveTimer = BALANCE_CONFIG.AUTOSAVE_INTERVAL;
+    this._desireTimer = 0.25;
     this._savedVillagerCount = 0;
     this._summerFireTimer = 14;
     this._autumnDropTimer = 16;
@@ -355,6 +386,7 @@ export class WorldSystem {
       localStorage.removeItem(SEASON_STORAGE_KEY);
       localStorage.removeItem('bw2_pixel_creature_weights_v1');
       localStorage.removeItem('bw2_pixel_creature_meta_v1');
+      localStorage.removeItem(TUTORIAL_STORAGE_KEY);
     } catch {
       // Ignore
     }
@@ -1302,6 +1334,9 @@ export class WorldSystem {
     this._updateTrees(dt);
     this._updateWorldEvents(dt);
     this._updateCallRing(dt);
+    this._updateDesireFlags(dt);
+    this._updateKraken(dt);
+    this._updateWhisper(dt);
     this._updateWeather(dt);
     this._updateVillageExpansion(dt);
 
@@ -1799,6 +1834,7 @@ export class WorldSystem {
         ev.lightningX = hit ? hit.x : gameState.world.island.cx + (Math.random() - 0.5) * 420;
         ev.lightningY = hit ? hit.y : gameState.world.island.cy + (Math.random() - 0.5) * 240;
         ev.lightningAlpha = 0.22;
+        this._buildJaggedBolt(ev.lightningX - 18, Math.max(0, ev.lightningY - 240), ev.lightningX, ev.lightningY);
         eventBus.emit('WORLD_THUNDER', {});
         if (hit && Math.random() < 0.55) {
           hit.burning = true;
@@ -1866,18 +1902,289 @@ export class WorldSystem {
     ctx.restore();
   }
 
+  _buildJaggedBolt(x1, y1, x2, y2) {
+    // Ported from Bw2pixel-RPG/js/proton_lightning.js using pre-allocated 7-point buffer
+    const pts = this._boltPts;
+    const segments = pts.length - 1;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy / len;
+    const ny = dx / len;
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      const offset = i === 0 || i === segments ? 0 : (Math.random() - 0.5) * 34;
+      pts[i].x = x1 + dx * t + nx * offset;
+      pts[i].y = y1 + dy * t + ny * offset;
+    }
+  }
+
+  _updateDesireFlags(dt) {
+    this._desireTimer -= dt;
+    if (this._desireTimer > 0) return;
+    this._desireTimer = 1.0;
+
+    const desires = gameState.world.desires;
+    for (let i = 0; i < desires.length; i++) desires[i].active = false;
+
+    const v = gameState.village;
+    const pop = v.villagers.length;
+    const cap = Math.min(v.maxPop || 20, v.housingCap || 8);
+    const season = gameState.season ? gameState.season.name : 'spring';
+    const foodNeed = season === 'winter' || season === 'autumn' ? Math.max(30, pop * 5.2) : Math.max(24, pop * 4.0);
+    const foodUrgent = Math.max(14, pop * 2.4);
+
+    // 1. Food desire on Granary
+    if (v.food < foodNeed) {
+      const granary = this.findBuildingByType('granary');
+      if (granary) {
+        const d = desires[0];
+        d.active = true;
+        d.kind = 'food';
+        d.urgent = v.food < foodUrgent;
+        d.x = granary.x;
+        d.y = granary.y - granary.renderH - 6;
+        d.color = d.urgent ? '#ff7043' : '#ffd54f';
+      }
+    }
+
+    // 2. Housing desire on built House
+    if (pop >= Math.max(4, cap - 1) && cap < (v.maxPop || 20)) {
+      const house = this.findBuiltHouse();
+      if (house) {
+        const d = desires[1];
+        d.active = true;
+        d.kind = 'housing';
+        d.urgent = pop >= cap;
+        d.x = house.x;
+        d.y = house.y - house.renderH - 6;
+        d.color = d.urgent ? '#ff9f59' : '#9ce8ff';
+      }
+    }
+
+    // 3. Materials desire on unfinished building site
+    const site = this.findUnfinishedBuilding();
+    if (site && (v.wood < 20 || v.stone < 8)) {
+      const d = desires[2];
+      d.active = true;
+      d.kind = 'materials';
+      d.urgent = v.wood < 10;
+      d.x = site.x;
+      d.y = site.y - site.renderH - 12;
+      d.color = '#e6b87a';
+    }
+
+    // 4. Faith / Mana desire on Shrine
+    const b = gameState.belief;
+    if (b.mana < b.maxMana * 0.25) {
+      const shrine = this.findBuildingByType('shrine');
+      if (shrine) {
+        const d = desires[3];
+        d.active = true;
+        d.kind = 'faith';
+        d.urgent = b.mana < b.maxMana * 0.12;
+        d.x = shrine.x;
+        d.y = shrine.y - shrine.renderH - 6;
+        d.color = '#80f5ff';
+      }
+    }
+  }
+
+  _updateKraken(dt) {
+    const k = gameState.world.kraken;
+    if (!k) return;
+    const isStorm = gameState.world.event && gameState.world.event.type === 'storm';
+    const target = isStorm ? 1 : 0;
+    const rate = isStorm ? 0.55 : 0.45;
+    if (k.rise < target) k.rise = Math.min(target, k.rise + dt * rate);
+    else if (k.rise > target) k.rise = Math.max(target, k.rise - dt * rate);
+  }
+
+  _updateWhisper(dt) {
+    const w = gameState.world.whisper;
+    if (!w) return;
+    if (w.active) {
+      w.timer -= dt;
+      if (w.timer <= 0) {
+        w.active = false;
+        w.villagerId = null;
+        w.cooldown = 12 + Math.random() * 7;
+      }
+      return;
+    }
+    w.cooldown -= dt;
+    if (w.cooldown > 0) return;
+
+    const list = gameState.village.villagers;
+    if (list.length === 0) {
+      w.cooldown = 6;
+      return;
+    }
+    const v = list[Math.floor(Math.random() * list.length)];
+    if (!v || v.grabbed || v.z > 0) {
+      w.cooldown = 4;
+      return;
+    }
+
+    const align = gameState.belief.alignment;
+    const season = gameState.season ? gameState.season.name : 'spring';
+    let pool = WHISPER_NEUTRAL;
+    let tone = 'neutral';
+    if (align >= 25) {
+      pool = WHISPER_GOOD;
+      tone = 'good';
+    } else if (align <= -25) {
+      pool = WHISPER_EVIL;
+      tone = 'evil';
+    } else if (season === 'winter') {
+      pool = WHISPER_WINTER;
+      tone = 'neutral';
+    }
+    w.active = true;
+    w.villagerId = v.id;
+    w.text = pool[Math.floor(Math.random() * pool.length)];
+    w.timer = w.maxTimer;
+    w.tone = tone;
+  }
+
+  _renderKraken(ctx) {
+    const k = gameState.world.kraken;
+    if (!k || k.rise <= 0.02) return;
+    const img = gameState.assets.images.kraken;
+    const sway = Math.sin(gameState.time * 1.9) * 6;
+    const sinkOffset = (1 - k.rise) * 76;
+    const x = Math.round(k.x + sway);
+    const y = Math.round(k.y + sinkOffset);
+
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.88, k.rise * 0.92);
+    // Subtle ocean foam ring around the surfacing Kraken
+    ctx.strokeStyle = 'rgba(210, 248, 255, 0.55)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(x, k.y + 34, 54 * k.rise, 16 * k.rise, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (img && img.complete && img.naturalWidth > 0) {
+      const rw = 112;
+      const rh = 104;
+      ctx.drawImage(img, x - rw * 0.5, y - rh + 38, rw, rh);
+    } else {
+      ctx.fillStyle = '#37474f';
+      ctx.fillRect(x - 28, y - 34, 56, 36);
+      ctx.fillStyle = '#ff5252';
+      ctx.fillRect(x - 10, y - 22, 4, 4);
+      ctx.fillRect(x + 6, y - 22, 4, 4);
+    }
+    ctx.restore();
+  }
+
+  _renderDesireFlags(ctx) {
+    const desires = gameState.world.desires;
+    const bob = Math.sin(gameState.time * 4.2) * 2.5;
+    ctx.save();
+    for (let i = 0; i < desires.length; i++) {
+      const d = desires[i];
+      if (!d.active) continue;
+      const x = Math.round(d.x);
+      const y = Math.round(d.y + bob);
+      const pulse = d.urgent && Math.sin(gameState.time * 9) > 0;
+
+      ctx.fillStyle = pulse ? 'rgba(130, 24, 24, 0.9)' : 'rgba(13, 27, 42, 0.8)';
+      ctx.fillRect(x - 9, y - 9, 18, 16);
+      ctx.strokeStyle = d.color;
+      ctx.lineWidth = d.urgent ? 2 : 1.2;
+      ctx.strokeRect(x - 9, y - 9, 18, 16);
+      // Small downward pointer triangle
+      ctx.fillStyle = d.color;
+      ctx.fillRect(x - 2, y + 7, 4, 3);
+
+      // Tiny crisp pixel glyph per desire kind
+      if (d.kind === 'food') {
+        ctx.fillStyle = '#f4c542';
+        ctx.fillRect(x - 1, y - 5, 2, 8);
+        ctx.fillRect(x - 4, y - 3, 3, 2);
+        ctx.fillRect(x + 1, y - 2, 3, 2);
+      } else if (d.kind === 'housing') {
+        ctx.fillStyle = '#ffab91';
+        ctx.fillRect(x - 4, y - 3, 8, 3);
+        ctx.fillStyle = '#fff3e0';
+        ctx.fillRect(x - 3, y, 6, 4);
+      } else if (d.kind === 'materials') {
+        ctx.fillStyle = '#a16b3b';
+        ctx.fillRect(x - 5, y - 2, 10, 5);
+        ctx.fillStyle = '#ffd54f';
+        ctx.fillRect(x + 2, y - 2, 3, 5);
+      } else {
+        ctx.fillStyle = '#80f5ff';
+        ctx.fillRect(x - 2, y - 5, 4, 8);
+        ctx.fillRect(x - 4, y - 3, 8, 3);
+      }
+    }
+    ctx.restore();
+  }
+
+  _renderWhisper(ctx) {
+    const w = gameState.world.whisper;
+    if (!w || !w.active || !w.text) return;
+
+    const list = gameState.village.villagers;
+    let target = null;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].id === w.villagerId) {
+        target = list[i];
+        break;
+      }
+    }
+    if (!target || target.grabbed) return;
+
+    const fade = Math.min(1, w.timer * 1.4, (w.maxTimer - w.timer) * 3.0);
+    const x = Math.round(target.x);
+    const y = Math.round(target.y - target.renderH - 28 - (1 - w.timer / w.maxTimer) * 8);
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, fade);
+    ctx.font = 'bold 10px monospace';
+    const textW = Math.min(176, ctx.measureText ? ctx.measureText(w.text).width + 12 : w.text.length * 6 + 12);
+    ctx.fillStyle =
+      w.tone === 'evil'
+        ? 'rgba(56, 18, 28, 0.86)'
+        : w.tone === 'good'
+          ? 'rgba(20, 42, 48, 0.86)'
+          : 'rgba(13, 27, 42, 0.84)';
+    ctx.fillRect(Math.round(x - textW * 0.5), y - 9, Math.round(textW), 16);
+    ctx.strokeStyle =
+      w.tone === 'evil'
+        ? 'rgba(255, 110, 110, 0.7)'
+        : w.tone === 'good'
+          ? 'rgba(255, 232, 130, 0.75)'
+          : 'rgba(190, 220, 240, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.round(x - textW * 0.5), y - 9, Math.round(textW), 16);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = w.tone === 'evil' ? '#ffcdd2' : '#fff8e1';
+    ctx.fillText(w.text, x, y);
+    ctx.restore();
+  }
+
   _renderWorldEventFX(ctx) {
     const ev = gameState.world.event;
     if (ev.lightningAlpha > 0.01) {
-      // Crisp 4-segment lightning polyline + subtle flash (max 0.14 on screen)
+      const pts = this._boltPts;
       ctx.save();
-      ctx.strokeStyle = `rgba(235, 250, 255, ${Math.min(1, ev.lightningAlpha * 4.5).toFixed(2)})`;
-      ctx.lineWidth = 3;
+      // Soft outer cyan glow
+      ctx.strokeStyle = `rgba(128, 245, 255, ${Math.min(0.85, ev.lightningAlpha * 3.5).toFixed(2)})`;
+      ctx.lineWidth = 6;
       ctx.beginPath();
-      ctx.moveTo(ev.lightningX - 14, Math.max(0, ev.lightningY - 220));
-      ctx.lineTo(ev.lightningX + 12, ev.lightningY - 140);
-      ctx.lineTo(ev.lightningX - 10, ev.lightningY - 70);
-      ctx.lineTo(ev.lightningX, ev.lightningY);
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.stroke();
+
+      // Sharp bright core bolt
+      ctx.strokeStyle = `rgba(255, 255, 255, ${Math.min(1, ev.lightningAlpha * 4.8).toFixed(2)})`;
+      ctx.lineWidth = 2.5;
       ctx.stroke();
 
       ctx.fillStyle = '#e0f7fa';
@@ -1895,6 +2202,9 @@ export class WorldSystem {
 
     // 2. Animated ocean wave glints
     this._renderWaves(ctx);
+
+    // 2a. Atmospheric Kraken cameo offshore during Storm events
+    this._renderKraken(ctx);
 
     // 2b. Soft drifting cloud shadows over the island
     this._renderClouds(ctx);
@@ -1949,6 +2259,10 @@ export class WorldSystem {
         this._renderResource(ctx, item);
       }
     }
+
+    // 5b. Building-anchored Desire Flags & occasional Village Whispers
+    this._renderDesireFlags(ctx);
+    this._renderWhisper(ctx);
 
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);

@@ -1,0 +1,24 @@
+{
+  "name": "BW2-Pixel — God Game",
+  "short_name": "BW2-Pixel",
+  "description": "2D Pixel Art God Game inspired by Black & White 2.",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#163b5c",
+  "theme_color": "#0c2b3f",
+  "icons": [
+    {
+      "src": "./assets/island/shrine.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/island/wonder.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}
