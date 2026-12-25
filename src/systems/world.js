@@ -7,22 +7,21 @@ import {
   SEASON_ORDER,
   SEASON_DURATION,
   SEASON_PARTICLE_POOL_SIZE,
+  BALANCE_CONFIG,
 } from '../core/gameState.js';
 
 /**
- * World System (Milestone 5 — v0.5-world-life).
- * - Renders a cached pixel-art island terrain + animated ocean glints.
- * - Manages the 4-season cycle (spring/summer/autumn/winter), soil moisture,
- *   lightweight 45-particle ambient weather pool, and localStorage persistence.
- * - Renders the expanding Influence Ring centered on the Shrine.
- * - Manages buildings (Shrine, Granary, Houses/Construction Site) and resources (oak, pine, stone, food).
- * - Handles 2.5D resource physics, resource delivery into Granary / construction sites,
- *   and unified zero-allocation Y-sorted rendering for buildings, resources, villagers, and creature.
+ * World System (Milestone 10 — v1.0).
+ * - Renders a cached pixel-art island terrain + animated ocean glints + shoreline foam.
+ * - Manages the 4-season cycle, soil moisture, tree regrowth lifecycle (mature/stump/sapling),
+ *   natural world events (storm, visitor boat, harvest festival), and whole-village auto-save.
+ * - Zero-allocation Y-sorted rendering for buildings, resources, villagers, and creature.
  */
 
 const GRAVITY = 1450;
 const PIXEL_TILE = 5;
 const DELIVERY_RADIUS = 74;
+const VILLAGE_SAVE_KEY = 'bw2_pixel_village_save_v1';
 const SEASON_STORAGE_KEY = 'bw2_pixel_season_v1';
 
 const RESOURCE_DEFS = {
@@ -96,6 +95,8 @@ export class WorldSystem {
     this._passiveBeliefPayload = { villager: null, amount: 2 };
 
     this._seasonSaveTimer = 0;
+    this._autoSaveTimer = BALANCE_CONFIG.AUTOSAVE_INTERVAL;
+    this._savedVillagerCount = 0;
     this._summerFireTimer = 14;
     this._autumnDropTimer = 16;
     this._expansionTimer = 12;
@@ -110,6 +111,32 @@ export class WorldSystem {
       { x: 1180, y: 310, rx: 135, ry: 48, speed: 16 },
       { x: 460, y: 740, rx: 145, ry: 50, speed: 12 },
     ];
+
+    // Pre-allocated nighttime firefly pool (zero GC)
+    this._fireflies = [];
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const dist = 0.25 + (i % 3) * 0.22;
+      this._fireflies.push({
+        baseX: WORLD_WIDTH * 0.5 + Math.cos(a) * 420 * dist,
+        baseY: WORLD_HEIGHT * 0.5 + 10 + Math.sin(a) * 260 * dist,
+        x: WORLD_WIDTH * 0.5,
+        y: WORLD_HEIGHT * 0.5,
+        phase: i * 1.37,
+        speed: 0.7 + (i % 4) * 0.18,
+      });
+    }
+
+    // Pre-allocated staggered shoreline foam dots along the beach edge
+    this._foamSeeds = [];
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * Math.PI * 2;
+      this._foamSeeds.push({
+        angle: a,
+        phase: i * 0.85,
+        len: 12 + (i % 3) * 6,
+      });
+    }
   }
 
   _applySeasonConfig(s) {
@@ -172,6 +199,167 @@ export class WorldSystem {
     }
   }
 
+  _loadVillage() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const raw = localStorage.getItem(VILLAGE_SAVE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || parsed.schemaVersion !== 1) return;
+
+      if (parsed.village && typeof parsed.village === 'object') {
+        const pv = parsed.village;
+        if (typeof pv.food === 'number' && Number.isFinite(pv.food)) {
+          gameState.village.food = Math.max(0, Math.round(pv.food));
+        }
+        if (typeof pv.wood === 'number' && Number.isFinite(pv.wood)) {
+          gameState.village.wood = Math.max(0, Math.round(pv.wood));
+        }
+        if (typeof pv.stone === 'number' && Number.isFinite(pv.stone)) {
+          gameState.village.stone = Math.max(0, Math.round(pv.stone));
+        }
+        if (typeof pv.pop === 'number' && Number.isFinite(pv.pop)) {
+          this._savedVillagerCount = Math.max(6, Math.min(gameState.village.maxPop, Math.floor(pv.pop)));
+        }
+      }
+
+      if (parsed.belief && typeof parsed.belief === 'object') {
+        const pb = parsed.belief;
+        if (typeof pb.maxMana === 'number' && Number.isFinite(pb.maxMana)) {
+          gameState.belief.maxMana = Math.max(100, Math.min(500, Math.round(pb.maxMana)));
+        }
+        if (typeof pb.mana === 'number' && Number.isFinite(pb.mana)) {
+          gameState.belief.mana = Math.max(0, Math.min(gameState.belief.maxMana, Math.round(pb.mana)));
+        }
+        if (typeof pb.totalBelief === 'number' && Number.isFinite(pb.totalBelief)) {
+          gameState.belief.totalBelief = Math.max(0, Math.round(pb.totalBelief));
+        }
+        if (typeof pb.alignment === 'number' && Number.isFinite(pb.alignment)) {
+          gameState.belief.alignment = Math.max(-100, Math.min(100, Math.round(pb.alignment)));
+        }
+      }
+
+      if (Array.isArray(parsed.buildings) && parsed.buildings.length > 0) {
+        const valid = [];
+        for (let i = 0; i < parsed.buildings.length; i++) {
+          const b = parsed.buildings[i];
+          if (b && typeof b.id === 'string' && typeof b.type === 'string' && Number.isFinite(b.x) && Number.isFinite(b.y)) {
+            valid.push({
+              id: b.id,
+              entityType: 'building',
+              type: b.type,
+              spriteKey: b.spriteKey || b.type,
+              x: b.x,
+              y: b.y,
+              renderW: Number.isFinite(b.renderW) ? b.renderW : 76,
+              renderH: Number.isFinite(b.renderH) ? b.renderH : 78,
+              radius: Number.isFinite(b.radius) ? b.radius : 36,
+              built: Boolean(b.built),
+              progress: Number.isFinite(b.progress) ? Math.max(0, Math.min(100, b.progress)) : 100,
+              maxProgress: Number.isFinite(b.maxProgress) ? Math.max(1, b.maxProgress) : 100,
+            });
+          }
+        }
+        if (valid.length >= 3) {
+          gameState.world.buildings = valid;
+          this._recomputeHousingCap();
+        }
+      }
+
+      if (Array.isArray(parsed.farms) && parsed.farms.length > 0) {
+        const validFarms = [];
+        for (let i = 0; i < parsed.farms.length && i < 4; i++) {
+          const f = parsed.farms[i];
+          if (f && typeof f.id === 'string' && Number.isFinite(f.x) && Number.isFinite(f.y)) {
+            validFarms.push({
+              id: f.id,
+              x: f.x,
+              y: f.y,
+              w: 62,
+              h: 38,
+              growth: Number.isFinite(f.growth) ? Math.max(0, Math.min(1, f.growth)) : 0.3,
+              wateredTimer: 0,
+            });
+          }
+        }
+        if (validFarms.length >= 2) {
+          gameState.world.farms = validFarms;
+        }
+      }
+    } catch {
+      // Fall back to fresh default village if save JSON is corrupted
+    }
+  }
+
+  _saveVillage() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const blds = gameState.world.buildings;
+      const compactBlds = [];
+      for (let i = 0; i < blds.length; i++) {
+        const b = blds[i];
+        compactBlds.push({
+          id: b.id,
+          type: b.type,
+          spriteKey: b.spriteKey,
+          x: Math.round(b.x),
+          y: Math.round(b.y),
+          renderW: b.renderW,
+          renderH: b.renderH,
+          radius: b.radius,
+          built: b.built,
+          progress: Math.round(b.progress),
+          maxProgress: b.maxProgress,
+        });
+      }
+      const farms = gameState.world.farms;
+      const compactFarms = [];
+      for (let i = 0; i < farms.length; i++) {
+        const f = farms[i];
+        compactFarms.push({
+          id: f.id,
+          x: Math.round(f.x),
+          y: Math.round(f.y),
+          growth: Math.round(f.growth * 100) / 100,
+        });
+      }
+      localStorage.setItem(
+        VILLAGE_SAVE_KEY,
+        JSON.stringify({
+          schemaVersion: 1,
+          village: {
+            food: Math.max(0, Math.round(gameState.village.food)),
+            wood: Math.max(0, Math.round(gameState.village.wood)),
+            stone: Math.max(0, Math.round(gameState.village.stone)),
+            pop: gameState.village.villagers.length,
+          },
+          belief: {
+            mana: Math.round(gameState.belief.mana),
+            maxMana: Math.round(gameState.belief.maxMana),
+            totalBelief: Math.round(gameState.belief.totalBelief),
+            alignment: Math.round(gameState.belief.alignment),
+          },
+          buildings: compactBlds,
+          farms: compactFarms,
+        })
+      );
+    } catch {
+      // Ignore quota / privacy mode errors cleanly
+    }
+  }
+
+  static clearAllSaves() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.removeItem(VILLAGE_SAVE_KEY);
+      localStorage.removeItem(SEASON_STORAGE_KEY);
+      localStorage.removeItem('bw2_pixel_creature_weights_v1');
+      localStorage.removeItem('bw2_pixel_creature_meta_v1');
+    } catch {
+      // Ignore
+    }
+  }
+
   /**
    * Registers the VillagerAISystem so villagers can be Y-depth sorted with trees & buildings.
    * @param {import('../entities/villagerAI.js').VillagerAISystem} villagerSystem
@@ -214,6 +402,7 @@ export class WorldSystem {
     this._spawnInitialFarms();
     this._spawnInitialResources();
     this._loadSeason();
+    this._loadVillage();
 
     this._unsubs.push(
       eventBus.on('godhand:grab', (payload) => {
@@ -655,7 +844,70 @@ export class WorldSystem {
       grabbed: false,
       inWater: false,
       bobPhase: Math.random() * Math.PI * 2,
+      // Tree lifecycle (only meaningful for kind === 'wood')
+      stage: 'mature', // 'mature' | 'stump' | 'sapling'
+      chopsLeft: BALANCE_CONFIG.TREE_CHOPS_TO_STUMP,
+      regrow: 1,
     };
+  }
+
+  _countMatureTrees() {
+    const resources = gameState.world.resources;
+    let count = 0;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind === 'wood' && r.stage !== 'stump') count++;
+    }
+    return count;
+  }
+
+  /**
+   * Decrements chops on a tree; turns into a regrowing stump while protecting at least MIN_MATURE_TREES.
+   */
+  chopTree(r) {
+    if (!r || r.kind !== 'wood' || r.stage === 'stump') return;
+    r.chopsLeft = (r.chopsLeft ?? BALANCE_CONFIG.TREE_CHOPS_TO_STUMP) - 1;
+    if (r.chopsLeft <= 0) {
+      if (this._countMatureTrees() > BALANCE_CONFIG.MIN_MATURE_TREES) {
+        r.stage = 'stump';
+        r.regrow = 0;
+        r.burning = false;
+        this.spawnDust(r.x, r.y - 6, 7, '#a1887f');
+      } else {
+        r.chopsLeft = 2;
+      }
+    }
+  }
+
+  regrowStumpsInRadius(x, y, radius, boost = 0.45) {
+    const resources = gameState.world.resources;
+    let regrown = 0;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind !== 'wood' || r.stage !== 'stump') continue;
+      if (Math.hypot(r.x - x, r.y - y) <= radius) {
+        r.regrow = Math.min(1, r.regrow + boost);
+        if (r.regrow >= 1) {
+          r.stage = 'mature';
+          r.chopsLeft = BALANCE_CONFIG.TREE_CHOPS_TO_STUMP;
+          r.scaleX = 0.72;
+          r.scaleY = 1.25;
+        } else if (r.regrow >= 0.45) {
+          r.stage = 'sapling';
+        }
+        this.spawnSpark(r.x, r.y - 16, '#81c784');
+        regrown++;
+      }
+    }
+    return regrown;
+  }
+
+  triggerCallRing(x, y) {
+    const cr = gameState.world.callRing;
+    cr.active = true;
+    cr.x = x;
+    cr.y = y;
+    cr.timer = cr.duration;
   }
 
   // --- Building & Resource Query Helpers (Zero Allocation) ---
@@ -1047,8 +1299,18 @@ export class WorldSystem {
     this._updateEffects(dt);
     this._updateSeason(dt);
     this._updateFarms(dt);
+    this._updateTrees(dt);
+    this._updateWorldEvents(dt);
+    this._updateCallRing(dt);
     this._updateWeather(dt);
     this._updateVillageExpansion(dt);
+
+    // Periodic whole-village Auto-Save (never every frame)
+    this._autoSaveTimer -= dt;
+    if (this._autoSaveTimer <= 0) {
+      this._autoSaveTimer = BALANCE_CONFIG.AUTOSAVE_INTERVAL;
+      this._saveVillage();
+    }
 
     // Hard safety clamp
     if (gameState.village.food < 0) gameState.village.food = 0;
@@ -1268,6 +1530,11 @@ export class WorldSystem {
     return Math.max(0, (wave - 0.15) / 0.85);
   }
 
+  getSunShadowOffsetX() {
+    // Gentle sun drift across the 110s cycle (-8px morning -> 0 noon -> +8px dusk)
+    return Math.sin((gameState.time / 110) * Math.PI * 2) * 7.5;
+  }
+
   _updateWeather(dt) {
     // Update drifting cloud shadows in all seasons
     const clouds = this._clouds;
@@ -1279,13 +1546,26 @@ export class WorldSystem {
       }
     }
 
-    // Subtle chimney smoke puffs on built houses
+    // Update nighttime fireflies (zero GC)
+    const fireflies = this._fireflies;
+    const t = gameState.time;
+    for (let i = 0; i < fireflies.length; i++) {
+      const f = fireflies[i];
+      f.x = f.baseX + Math.sin(t * f.speed + f.phase) * 26;
+      f.y = f.baseY + Math.cos(t * f.speed * 0.82 + f.phase) * 16;
+    }
+
+    // Subtle chimney smoke puffs on built houses (soot-tinted when Evil)
     if (Math.random() < dt * 1.8) {
+      const smokeColor =
+        gameState.belief.alignment <= -45
+          ? 'rgba(72,48,76,0.72)'
+          : 'rgba(235,240,245,0.65)';
       const buildings = gameState.world.buildings;
       for (let i = 0; i < buildings.length; i++) {
         const b = buildings[i];
         if (b.built && b.type === 'house' && Math.random() < 0.35) {
-          this.spawnDust(b.x + 14, b.y - b.renderH + 14, 1, 'rgba(235,240,245,0.65)');
+          this.spawnDust(b.x + 14, b.y - b.renderH + 14, 1, smokeColor);
         }
       }
     }
@@ -1407,6 +1687,206 @@ export class WorldSystem {
     }
   }
 
+  _updateTrees(dt) {
+    const s = gameState.season;
+    const growthMult = s ? s.growthMult : 1.0;
+    if (growthMult <= 0) return;
+
+    const matureCount = this._countMatureTrees();
+    const emergencyBoost = matureCount < BALANCE_CONFIG.MIN_MATURE_TREES + 1 ? 2.0 : 1.0;
+    const rate = (1 / BALANCE_CONFIG.STUMP_REGROW_SEC) * growthMult * emergencyBoost;
+
+    const resources = gameState.world.resources;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind !== 'wood' || r.stage === 'mature') continue;
+      r.regrow = Math.min(1, r.regrow + dt * rate);
+      if (r.stage === 'stump' && r.regrow >= 0.45) {
+        r.stage = 'sapling';
+        r.scaleX = 0.72;
+        r.scaleY = 1.18;
+      } else if (r.stage === 'sapling' && r.regrow >= 1) {
+        r.stage = 'mature';
+        r.chopsLeft = BALANCE_CONFIG.TREE_CHOPS_TO_STUMP;
+        r.scaleX = 0.85;
+        r.scaleY = 1.16;
+        this.spawnSpark(r.x, r.y - 36, '#81c784');
+      }
+    }
+  }
+
+  _updateCallRing(dt) {
+    const cr = gameState.world.callRing;
+    if (!cr.active) return;
+    cr.timer -= dt;
+    if (cr.timer <= 0) {
+      cr.active = false;
+      cr.timer = 0;
+    }
+  }
+
+  _updateWorldEvents(dt) {
+    const ev = gameState.world.event;
+    if (ev.lightningAlpha > 0) {
+      ev.lightningAlpha = Math.max(0, ev.lightningAlpha - dt * 1.4);
+    }
+
+    if (ev.phase === 'calm') {
+      ev.nextTimer -= dt;
+      if (ev.nextTimer <= 0) {
+        const s = gameState.season ? gameState.season.name : 'spring';
+        // Choose a season-fitting natural event (NO combat waves)
+        if (s === 'autumn' && gameState.village.food >= 70 && Math.random() < 0.65) {
+          ev.type = 'festival';
+        } else if ((s === 'summer' || s === 'autumn') && Math.random() < 0.45) {
+          ev.type = 'storm';
+        } else {
+          ev.type = 'boat';
+        }
+        ev.phase = 'telegraph';
+        ev.timer = 3.0;
+        ev.dropDone = false;
+        ev.lightningTimer = 2.0;
+
+        if (ev.type === 'storm') {
+          eventBus.emit('WORLD_THUNDER', {});
+        } else if (ev.type === 'boat' || ev.type === 'festival') {
+          eventBus.emit('WORLD_BOAT_BELL', {});
+        }
+      }
+      return;
+    }
+
+    ev.timer -= dt;
+
+    if (ev.phase === 'telegraph') {
+      if (ev.timer <= 0) {
+        ev.phase = 'active';
+        if (ev.type === 'storm') {
+          ev.timer = 18.0;
+          ev.lightningTimer = 2.5;
+        } else if (ev.type === 'boat') {
+          ev.timer = 22.0;
+        } else if (ev.type === 'festival') {
+          ev.timer = 12.0;
+          this._passiveBeliefPayload.amount = BALANCE_CONFIG.FESTIVAL_MANA_BONUS;
+          eventBus.emit('villager:pray', this._passiveBeliefPayload);
+          eventBus.emit('WORLD_FESTIVAL', { duration: 12.0 });
+        }
+      }
+      return;
+    }
+
+    // Active phase
+    if (ev.type === 'storm') {
+      if (Math.random() < dt * 10) {
+        const rx = Math.random() * WORLD_WIDTH;
+        const ry = Math.random() * (WORLD_HEIGHT * 0.6);
+        this.spawnRaindrop(rx, ry);
+      }
+      ev.lightningTimer -= dt;
+      if (ev.lightningTimer <= 0) {
+        ev.lightningTimer = 5.5 + Math.random() * 4.0;
+        const resources = gameState.world.resources;
+        let hit = null;
+        for (let i = 0; i < resources.length; i++) {
+          const r = resources[i];
+          if (r.kind === 'wood' && r.stage === 'mature' && !r.burning && !r.grabbed) {
+            hit = r;
+            if (Math.random() < 0.4) break;
+          }
+        }
+        ev.lightningX = hit ? hit.x : gameState.world.island.cx + (Math.random() - 0.5) * 420;
+        ev.lightningY = hit ? hit.y : gameState.world.island.cy + (Math.random() - 0.5) * 240;
+        ev.lightningAlpha = 0.22;
+        eventBus.emit('WORLD_THUNDER', {});
+        if (hit && Math.random() < 0.55) {
+          hit.burning = true;
+          this.spawnFlame(hit.x, hit.y - 28);
+        }
+      }
+    } else if (ev.type === 'boat' && !ev.dropDone && ev.timer < 18.0) {
+      ev.dropDone = true;
+      const boat = this.findBuildingByType('boat');
+      const bx = boat ? boat.x : gameState.world.island.cx - 125;
+      const by = boat ? boat.y - 54 : gameState.world.island.cy + 270;
+      const giftKind = gameState.village.food < 20 ? 'food' : Math.random() < 0.55 ? 'food' : 'oak';
+      if (gameState.world.resources.length < 24) {
+        const crate = this.createResource(giftKind, bx, by);
+        crate.z = 22;
+        crate.vz = 90;
+        gameState.world.resources.push(crate);
+        this.spawnSpark(bx, by - 16, '#ffe885');
+      }
+      const v = gameState.village;
+      if (this._villagerRenderer && v.villagers.length < Math.min(v.maxPop, v.housingCap)) {
+        const gender = v.villagers.length % 2 === 0 ? 'male' : 'female';
+        this._villagerRenderer.spawnVillager(gender, bx + 20, by + 6);
+        this.spawnHeart(bx + 20, by - 22);
+      }
+    } else if (ev.type === 'festival') {
+      if (Math.random() < dt * 2.5) {
+        const shrine = this.findBuildingByType('shrine');
+        const fx = (shrine ? shrine.x : gameState.world.island.cx) + (Math.random() - 0.5) * 180;
+        const fy = (shrine ? shrine.y : gameState.world.island.cy) + (Math.random() - 0.5) * 100;
+        this.spawnSpark(fx, fy - 24, Math.random() < 0.5 ? '#ffe885' : '#80f5ff');
+      }
+    }
+
+    if (ev.timer <= 0) {
+      ev.type = 'none';
+      ev.phase = 'calm';
+      ev.nextTimer =
+        BALANCE_CONFIG.WORLD_EVENT_MIN_SEC +
+        Math.random() * (BALANCE_CONFIG.WORLD_EVENT_MAX_SEC - BALANCE_CONFIG.WORLD_EVENT_MIN_SEC);
+    }
+  }
+
+  _renderCallRing(ctx) {
+    const cr = gameState.world.callRing;
+    if (!cr.active) return;
+    const p = 1 - Math.max(0, cr.timer / cr.duration);
+    const alpha = Math.max(0, 1 - p);
+
+    ctx.save();
+    ctx.strokeStyle = `rgba(255, 232, 115, ${(alpha * 0.85).toFixed(2)})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(cr.x, cr.y, 12 + p * 54, 7 + p * 32, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    if (p > 0.2) {
+      const p2 = (p - 0.2) / 0.8;
+      ctx.strokeStyle = `rgba(255, 255, 255, ${((1 - p2) * 0.65).toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(cr.x, cr.y, 8 + p2 * 40, 5 + p2 * 24, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  _renderWorldEventFX(ctx) {
+    const ev = gameState.world.event;
+    if (ev.lightningAlpha > 0.01) {
+      // Crisp 4-segment lightning polyline + subtle flash (max 0.14 on screen)
+      ctx.save();
+      ctx.strokeStyle = `rgba(235, 250, 255, ${Math.min(1, ev.lightningAlpha * 4.5).toFixed(2)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(ev.lightningX - 14, Math.max(0, ev.lightningY - 220));
+      ctx.lineTo(ev.lightningX + 12, ev.lightningY - 140);
+      ctx.lineTo(ev.lightningX - 10, ev.lightningY - 70);
+      ctx.lineTo(ev.lightningX, ev.lightningY);
+      ctx.stroke();
+
+      ctx.fillStyle = '#e0f7fa';
+      ctx.globalAlpha = Math.min(0.14, ev.lightningAlpha * 0.65);
+      ctx.fillRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
+      ctx.restore();
+    }
+  }
+
   render(ctx) {
     // 1. Static cached pixel-art island terrain (with worn desire paths)
     if (this.terrainCanvas) {
@@ -1425,10 +1905,13 @@ export class WorldSystem {
     // 3. Influence Ring on ground around the Shrine
     this._renderInfluenceRing(ctx);
 
-    // 3b. Active Miracle ground zones (Rain hydration / Fire scorch / Campfire)
+    // 3b. Active Miracle ground zones (Rain hydration / Fire scorch / Campfire / Heal)
     if (this._miracleRenderer) {
       this._miracleRenderer.renderZones(ctx);
     }
+
+    // 3c. Soft Call Wolf golden ripple ring
+    this._renderCallRing(ctx);
 
     // 4. Water splash rings
     this._renderRings(ctx);
@@ -1470,8 +1953,11 @@ export class WorldSystem {
     // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
     this._renderParticles(ctx);
 
-    // 7. Lightweight seasonal tint + Alignment shift + Day/Night cycle + 45-particle weather pool
+    // 7. Lightweight seasonal tint + Alignment shift + Day/Night cycle + fireflies + weather pool
     this._renderSeasonAtmosphere(ctx);
+
+    // 8. World Event lightning bolt flash
+    this._renderWorldEventFX(ctx);
   }
 
   _renderFarms(ctx) {
@@ -1589,24 +2075,45 @@ export class WorldSystem {
 
       // Warm lantern glows on built houses, shrine, and wonder at night
       const buildings = gameState.world.buildings;
+      const isEvilGlow = gameState.belief.alignment <= -45;
       ctx.save();
       ctx.globalAlpha = Math.min(0.32, night * 0.34);
       for (let i = 0; i < buildings.length; i++) {
         const b = buildings[i];
         if (!b.built) continue;
         if (b.type === 'shrine' || b.type === 'wonder' || b.type === 'altar') {
-          ctx.fillStyle = '#80f5ff';
+          ctx.fillStyle = isEvilGlow ? '#ff5277' : '#80f5ff';
           ctx.beginPath();
           ctx.arc(b.x, b.y - b.renderH * 0.55, 28, 0, Math.PI * 2);
           ctx.fill();
         } else if (b.type === 'house' || b.type === 'market' || b.type === 'school') {
-          ctx.fillStyle = '#ffd54f';
+          ctx.fillStyle = isEvilGlow ? '#ff8a65' : '#ffd54f';
           ctx.beginPath();
           ctx.arc(b.x, b.y - 18, 22, 0, Math.PI * 2);
           ctx.fill();
         }
       }
       ctx.restore();
+
+      // Flickering nighttime fireflies around forest and village edges
+      if (night > 0.32) {
+        const fireflies = this._fireflies;
+        const baseA = Math.min(0.9, (night - 0.32) * 1.4);
+        const t = gameState.time;
+        ctx.save();
+        for (let i = 0; i < fireflies.length; i++) {
+          const f = fireflies[i];
+          const blink = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * 3.8 + f.phase * 2));
+          ctx.globalAlpha = baseA * blink;
+          const fx = Math.round(f.x);
+          const fy = Math.round(f.y);
+          ctx.fillStyle = '#c6ff00';
+          ctx.fillRect(fx - 2, fy - 2, 5, 5);
+          ctx.fillStyle = '#faffd1';
+          ctx.fillRect(fx, fy, 2, 2);
+        }
+        ctx.restore();
+      }
     }
 
     // Reusable 45-particle pool for Spring blossoms / Autumn leaves / Winter snow
@@ -1657,6 +2164,28 @@ export class WorldSystem {
       const alpha = 0.2 + 0.25 * (0.5 + 0.5 * Math.sin(t * 1.9 + w.phase));
       ctx.fillStyle = `rgba(182, 238, 245, ${alpha.toFixed(2)})`;
       ctx.fillRect(Math.round(w.x + offset), Math.round(w.y), w.len, 3);
+    }
+
+    // Staggered shoreline foam along the outer beach ellipse
+    const { cx, cy, rx, ry } = gameState.world.island;
+    const foam = this._foamSeeds;
+    ctx.fillStyle = 'rgba(232, 250, 255, 0.34)';
+    for (let i = 0; i < foam.length; i++) {
+      const f = foam[i];
+      const pulse = Math.sin(t * 1.8 + f.phase) * 5;
+      const fx = cx + Math.cos(f.angle) * (rx + 18 + pulse);
+      const fy = cy + Math.sin(f.angle) * (ry + 12 + pulse * 0.65);
+      ctx.fillRect(Math.round(fx - f.len * 0.5), Math.round(fy), f.len, 2);
+    }
+
+    // Gentle animated water ripples under the boat landmark
+    const boat = this.findBuildingByType('boat');
+    if (boat) {
+      const ripple = Math.round(Math.sin(t * 3.1) * 3);
+      ctx.fillStyle = 'rgba(220, 248, 255, 0.48)';
+      ctx.fillRect(Math.round(boat.x - 28 - ripple), Math.round(boat.y + 4), 14, 2);
+      ctx.fillRect(Math.round(boat.x + 14 + ripple), Math.round(boat.y + 4), 14, 2);
+      ctx.fillRect(Math.round(boat.x - 16), Math.round(boat.y + 8 + (ripple > 0 ? 1 : 0)), 32, 2);
     }
   }
 
@@ -1714,11 +2243,12 @@ export class WorldSystem {
   }
 
   _renderBuilding(ctx, b) {
-    // Ground shadow
+    const sunDx = this.getSunShadowOffsetX();
+    // Ground shadow shifted subtly by sun angle
     ctx.save();
     ctx.fillStyle = 'rgba(12, 28, 18, 0.3)';
     ctx.beginPath();
-    ctx.ellipse(b.x, b.y + 4, b.radius * 1.05, b.radius * 0.45, 0, 0, Math.PI * 2);
+    ctx.ellipse(b.x + sunDx, b.y + 4, b.radius * 1.05 + Math.abs(sunDx) * 0.4, b.radius * 0.45, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Subtle drop-zone ring when player is holding a resource
@@ -1769,6 +2299,48 @@ export class WorldSystem {
       ctx.fillRect(-24, -44, 48, 44);
     }
 
+    // Diegetic Granary fullness indicator (grain sacks outside door / pulsing amber dot when low)
+    if (b.built && b.type === 'granary') {
+      const food = gameState.village.food;
+      if (food >= 30) {
+        ctx.fillStyle = '#8d6e4c';
+        ctx.fillRect(-34, -6, 10, 8);
+        ctx.fillStyle = '#f4c542';
+        ctx.fillRect(-33, -5, 8, 6);
+      }
+      if (food >= 60) {
+        ctx.fillStyle = '#8d6e4c';
+        ctx.fillRect(-23, -5, 10, 7);
+        ctx.fillStyle = '#ffd97d';
+        ctx.fillRect(-22, -4, 8, 5);
+      }
+      if (food >= 95) {
+        ctx.fillStyle = '#8d6e4c';
+        ctx.fillRect(-29, -13, 10, 8);
+        ctx.fillStyle = '#fff3a1';
+        ctx.fillRect(-28, -12, 8, 6);
+      }
+      if (food < 15 && Math.sin(gameState.time * 6) > 0) {
+        ctx.fillStyle = '#ff7043';
+        ctx.fillRect(-4, -b.renderH - 4, 8, 8);
+        ctx.fillStyle = '#ffe082';
+        ctx.fillRect(-2, -b.renderH - 2, 4, 4);
+      }
+    }
+
+    // Festive golden bunting flags on Shrine & Market for high Good alignment
+    if (b.built && gameState.belief.alignment >= 45 && (b.type === 'shrine' || b.type === 'market')) {
+      const flutter = Math.round(Math.sin(gameState.time * 5 + b.x) * 1.5);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(-20, -b.renderH + 14 + flutter, 6, 4);
+      ctx.fillStyle = '#80f5ff';
+      ctx.fillRect(-8, -b.renderH + 16 - flutter, 6, 4);
+      ctx.fillStyle = '#ffab91';
+      ctx.fillRect(4, -b.renderH + 15 + flutter, 6, 4);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(16, -b.renderH + 13 - flutter, 6, 4);
+    }
+
     ctx.restore();
   }
 
@@ -1780,12 +2352,13 @@ export class WorldSystem {
     const heightScale = Math.max(0.45, 1 - r.z / 280);
     const shadowAlpha = Math.max(0.12, 0.34 * heightScale);
     const waterBob = r.inWater ? Math.sin(gameState.time * 4.5 + r.bobPhase) * 3 : 0;
+    const sunDx = this.getSunShadowOffsetX() * heightScale * 0.7;
 
     ctx.save();
     ctx.fillStyle = `rgba(12, 28, 18, ${shadowAlpha.toFixed(2)})`;
     ctx.beginPath();
     ctx.ellipse(
-      r.x,
+      r.x + sunDx,
       r.y + 2,
       r.hitRadius * 0.78 * heightScale,
       r.hitRadius * 0.34 * heightScale,
@@ -1815,8 +2388,24 @@ export class WorldSystem {
     }
     ctx.scale(r.scaleX, r.scaleY);
 
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, -r.renderW * 0.5, -r.renderH + 6, r.renderW, r.renderH);
+    if (r.kind === 'wood' && r.stage === 'stump') {
+      // Crisp pixel wooden stump with growth rings & tiny sprouting shoot
+      ctx.fillStyle = '#5d4037';
+      ctx.fillRect(-10, -10, 20, 12);
+      ctx.fillStyle = '#8d6e63';
+      ctx.fillRect(-8, -12, 16, 4);
+      ctx.fillStyle = '#d7ccc8';
+      ctx.fillRect(-6, -11, 12, 2);
+      if (r.regrow > 0.25) {
+        ctx.fillStyle = '#66bb6a';
+        ctx.fillRect(2, -16, 3, 5);
+        ctx.fillRect(4, -18, 4, 3);
+      }
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      const sap = r.kind === 'wood' && r.stage === 'sapling' ? 0.68 : 1.0;
+      const rw = r.renderW * sap;
+      const rh = r.renderH * sap;
+      ctx.drawImage(img, -rw * 0.5, -rh + 6, rw, rh);
     } else {
       this._renderFallbackSprite(ctx, r);
     }

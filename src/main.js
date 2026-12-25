@@ -98,6 +98,7 @@ async function bootstrap() {
   worldSystem.setVillagerSystem(villagerSystem);
   worldSystem.setCreatureSystem(creatureSystem);
   worldSystem.setMiracleSystem(miracleSystem);
+  creatureSystem.setMiracleSystem(miracleSystem);
 
   audioSystem.init();
   worldSystem.init();

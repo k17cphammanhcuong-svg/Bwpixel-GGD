@@ -37,6 +37,11 @@ export class InputController {
     this._pinchMidX = 0;
     this._pinchMidY = 0;
 
+    // Double-tap / double-click detection for Soft Call Wolf
+    this._lastTapTime = 0;
+    this._lastTapSX = 0;
+    this._lastTapSY = 0;
+
     this._onPointerDown = this._onPointerDown.bind(this);
     this._onPointerMove = this._onPointerMove.bind(this);
     this._onPointerUp = this._onPointerUp.bind(this);
@@ -290,6 +295,26 @@ export class InputController {
     const pos = this.screenToWorld(e.clientX, e.clientY, this.pointerType);
     this.samples = [];
     this._recordSample(pos.x, pos.y, now);
+
+    if (
+      this.activeButton === 0 &&
+      now - this._lastTapTime < 300 &&
+      Math.hypot(sx - this._lastTapSX, sy - this._lastTapSY) < 26
+    ) {
+      this._lastTapTime = 0;
+      eventBus.emit('input:doubleTap', {
+        x: pos.x,
+        y: pos.y,
+        sx,
+        sy,
+        pointerType: this.pointerType,
+        time: now,
+      });
+    } else if (this.activeButton === 0) {
+      this._lastTapTime = now;
+      this._lastTapSX = sx;
+      this._lastTapSY = sy;
+    }
 
     eventBus.emit('input:down', {
       x: pos.x,

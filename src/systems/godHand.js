@@ -1,12 +1,12 @@
 import { eventBus } from '../core/eventBus.js';
-import { gameState, HAND_STATE, MAX_STROKE_POINTS } from '../core/gameState.js';
+import { gameState, HAND_STATE, MAX_STROKE_POINTS, BALANCE_CONFIG } from '../core/gameState.js';
 import { MIRACLE_CONFIG } from './miracleSystem.js';
 
 /**
- * God Hand System (Milestone 4 — v0.4-miracles).
+ * God Hand System (Milestone 10 — v1.0).
  * State Machine: Idle -> Grab -> Throw / Pet / Slap / DrawMiracle -> Idle.
  * - Supports drawing Miracles via right-click drag (PC) OR dragging on empty ground (PC & Mobile).
- * - Charges recognized miracle into the God Hand palm; next click/tap casts it on the map.
+ * - Double-tap/double-click on empty ground inside Influence Ring soft-calls the White Wolf.
  * - Zero allocations in update() and render().
  */
 
@@ -42,6 +42,7 @@ export class GodHandSystem {
     this._rubDist = 0;
     this._slapDist = 0;
     this._creatureCooldown = 0;
+    this._callWolfCooldown = 0;
     this._slapDir = 1;
 
     // Pre-allocated event payloads (zero GC)
@@ -50,6 +51,7 @@ export class GodHandSystem {
     this._dropPayload = { target: null, resource: null, targetType: null };
     this._petPayload = { x: 0, y: 0 };
     this._slapPayload = { x: 0, y: 0, vx: 0, vy: 0 };
+    this._callPayload = { x: 0, y: 0 };
   }
 
   destroy() {
@@ -66,6 +68,7 @@ export class GodHandSystem {
       eventBus.on('input:down', (e) => this._handleDown(e)),
       eventBus.on('input:move', (e) => this._handleMove(e)),
       eventBus.on('input:up', (e) => this._handleUp(e)),
+      eventBus.on('input:doubleTap', (e) => this._handleDoubleTap(e)),
       eventBus.on('input:cancel', () => this._handleCancel()),
       eventBus.on('input:leave', () => {
         if (gameState.godHand.state === HAND_STATE.IDLE) {
@@ -76,6 +79,23 @@ export class GodHandSystem {
         this._resetCreatureGesture();
       }),
     ];
+  }
+
+  _handleDoubleTap(e) {
+    const hand = gameState.godHand;
+    if (hand.chargedMiracle || hand.state === HAND_STATE.GRAB) return;
+    if (this._callWolfCooldown > 0) return;
+    if (!this.world.isPointInInfluence(e.x, e.y)) return;
+    if (this.creature && this.creature.isPointOnCreature(e.x, e.y)) return;
+    if (this._findGrabbableAt(e.x, e.y)) return;
+
+    this._callWolfCooldown = BALANCE_CONFIG.WOLF_CALL_COOLDOWN;
+    if (this.world.triggerCallRing) {
+      this.world.triggerCallRing(e.x, e.y);
+    }
+    this._callPayload.x = e.x;
+    this._callPayload.y = e.y;
+    eventBus.emit('GODHAND_CALL_WOLF', this._callPayload);
   }
 
   _resetCreatureGesture() {
@@ -428,6 +448,9 @@ export class GodHandSystem {
 
     if (this._creatureCooldown > 0) {
       this._creatureCooldown = Math.max(0, this._creatureCooldown - dt);
+    }
+    if (this._callWolfCooldown > 0) {
+      this._callWolfCooldown = Math.max(0, this._callWolfCooldown - dt);
     }
 
     if (hand.state === HAND_STATE.GRAB) {

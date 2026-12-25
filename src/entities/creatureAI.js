@@ -1,5 +1,5 @@
 import { eventBus } from '../core/eventBus.js';
-import { gameState, WORLD_WIDTH, WORLD_HEIGHT } from '../core/gameState.js';
+import { gameState, WORLD_WIDTH, WORLD_HEIGHT, BALANCE_CONFIG } from '../core/gameState.js';
 
 /**
  * Creature AI System — White Wolf (Milestone 8 — v0.8 Visual & AI).
@@ -60,6 +60,7 @@ export class CreatureAISystem {
    */
   constructor(worldSystem) {
     this.world = worldSystem;
+    this._miracleSystem = null;
 
     // Pre-allocated buffers & event payloads (zero GC in update loop)
     this._contextWeights = [0, 0, 0, 0, 0];
@@ -79,6 +80,11 @@ export class CreatureAISystem {
     this._onGodHandThrow = this._onGodHandThrow.bind(this);
     this._onSeasonChanged = this._onSeasonChanged.bind(this);
     this._onDiscipleAssigned = this._onDiscipleAssigned.bind(this);
+    this._onCallWolf = this._onCallWolf.bind(this);
+  }
+
+  setMiracleSystem(miracleSystem) {
+    this._miracleSystem = miracleSystem;
   }
 
   _loadWeights() {
@@ -209,9 +215,13 @@ export class CreatureAISystem {
       animFrame: 0,
       // Learned behavior weight table (persisted via localStorage)
       weights: initialWeights,
+      // Learned mini-miracle affinity (0..100, builds by observing player miracles)
+      miracleAffinity: { rain: 0, fire: 0, food: 0, heal: 0 },
+      miniMiracleCooldown: BALANCE_CONFIG.WOLF_MINI_MIRACLE_CD * 0.6,
+      miniMiracleType: null,
       // Active & remembered action
       currentAction: null,
-      phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid' | 'sleep' | 'eat_fed' | 'extinguish'
+      phase: 'wander', // 'wander' | 'approach' | 'carry' | 'perform' | 'stunned' | 'curious' | 'afraid' | 'sleep' | 'eat_fed' | 'extinguish' | 'mini_miracle'
       lastAction: null,
       lastActionTimer: 0,
       carryingKind: null, // 'wood' | 'food' | null
@@ -239,6 +249,7 @@ export class CreatureAISystem {
       eventBus.on('godhand:throw', this._onGodHandThrow),
       eventBus.on('SEASON_CHANGED', this._onSeasonChanged),
       eventBus.on('villager:discipleAssigned', this._onDiscipleAssigned),
+      eventBus.on('GODHAND_CALL_WOLF', this._onCallWolf),
     ];
   }
 
@@ -367,6 +378,28 @@ export class CreatureAISystem {
     this.world.spawnSpark(c.x, c.y - c.renderH, '#80f5ff');
   }
 
+  _onCallWolf(payload) {
+    const c = gameState.creature;
+    if (!c || !payload) return;
+    if (c.phase === 'stunned' || c.phase === 'afraid') return;
+    if (c.phase === 'sleep') {
+      // Gentle ear twitch without forcibly waking a resting Wolf
+      c.scaleX = 1.08;
+      c.scaleY = 0.94;
+      return;
+    }
+    c.phase = 'curious';
+    c.currentAction = null;
+    c.actionDone = false;
+    c.carryingKind = null;
+    c.targetX = payload.x;
+    c.targetY = payload.y;
+    c.stateTimer = 4.5;
+    c.feedbackType = 'curious';
+    c.feedbackTimer = 2.0;
+    this.world.spawnSpark(c.x, c.y - c.renderH, '#ffe885');
+  }
+
   _onMiracleCast(payload) {
     const c = gameState.creature;
     if (!c || !payload || c.phase === 'stunned') return;
@@ -374,6 +407,11 @@ export class CreatureAISystem {
     const dx = c.x - payload.x;
     const dy = c.y - payload.y;
     const dist = Math.hypot(dx, dy);
+
+    // Build hidden mini-miracle affinity when watching the player cast nearby
+    if (dist <= 320 && c.miracleAffinity && c.miracleAffinity[payload.type] !== undefined) {
+      c.miracleAffinity[payload.type] = Math.min(100, c.miracleAffinity[payload.type] + 12);
+    }
 
     if (payload.type === 'fire' && dist <= 260) {
       const nx = dist > 1 ? dx / dist : 1;
@@ -390,6 +428,12 @@ export class CreatureAISystem {
       c.scaleX = 0.88;
       c.scaleY = 1.14;
       this._observeWeightNudge(c, CREATURE_ACTION.SCARE_VILLAGER, 4);
+    } else if (payload.type === 'heal' && dist <= 320) {
+      c.happyTimer = 1.6;
+      c.feedbackType = 'pet';
+      c.feedbackTimer = 1.8;
+      this.world.spawnSpark(c.x, c.y - c.renderH, '#69f0ae');
+      this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 3);
     } else if ((payload.type === 'rain' || payload.type === 'food') && dist <= 320) {
       c.phase = 'curious';
       c.currentAction = null;
@@ -610,7 +654,7 @@ export class CreatureAISystem {
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      if (r.grabbed || r.inWater || r.burning) continue;
+      if (r.grabbed || r.inWater || r.burning || r.stage === 'stump') continue;
       if (r.kind !== 'wood' && r.kind !== 'food') continue;
       const d = Math.hypot(r.x - c.x, r.y - c.y);
       if (d < anyDist) {
@@ -669,9 +713,37 @@ export class CreatureAISystem {
     return true;
   }
 
+  _tryStartMiniMiracle(c) {
+    if (!this._miracleSystem || c.stamina < 45 || c.miniMiracleCooldown > 0) return false;
+    const aff = c.miracleAffinity;
+    if (!aff) return false;
+
+    let bestType = null;
+    let bestVal = 44;
+    if (aff.rain > bestVal) { bestVal = aff.rain; bestType = 'rain'; }
+    if (aff.heal > bestVal) { bestVal = aff.heal; bestType = 'heal'; }
+    if (aff.food > bestVal) { bestVal = aff.food; bestType = 'food'; }
+    if (aff.fire > bestVal && gameState.belief.alignment <= -15) { bestVal = aff.fire; bestType = 'fire'; }
+    if (!bestType || Math.random() > 0.25) return false;
+
+    c.phase = 'mini_miracle';
+    c.miniMiracleType = bestType;
+    c.actionDone = false;
+    c.currentAction = null;
+    c.stateTimer = 1.65;
+    c.feedbackType = bestType === 'fire' ? 'scare_villager' : 'curious';
+    c.feedbackTimer = 1.8;
+    return true;
+  }
+
   _beginNextDecision(c) {
     // Good Wolf rushes to extinguish burning summer trees autonomously
     if (this._tryStartExtinguish(c)) {
+      return;
+    }
+
+    // Trained Wolf occasionally casts a learned Mini-Miracle
+    if (this._tryStartMiniMiracle(c)) {
       return;
     }
 
@@ -833,6 +905,7 @@ export class CreatureAISystem {
     }
 
     if (c.happyTimer > 0) c.happyTimer = Math.max(0, c.happyTimer - dt);
+    if (c.miniMiracleCooldown > 0) c.miniMiracleCooldown = Math.max(0, c.miniMiracleCooldown - dt);
     if (c.feedbackTimer > 0) {
       c.feedbackTimer = Math.max(0, c.feedbackTimer - dt);
       if (c.feedbackTimer === 0) c.feedbackType = null;
@@ -883,6 +956,36 @@ export class CreatureAISystem {
     if (c.phase === 'eat_fed') {
       this._setAnim(c, 5, 0, dt, 6.5);
       if (c.stateTimer <= 0) {
+        this._enterWander(c);
+      }
+      return;
+    }
+
+    // Learned autonomous Mini-Miracle cast (Row 2 swirl for Good, Row 4 roar for Fire)
+    if (c.phase === 'mini_miracle') {
+      const mType = c.miniMiracleType || 'rain';
+      if (mType === 'fire') {
+        this._setAnim(c, 4, 4, dt, 7.5);
+      } else {
+        this._setAnim(c, 2, 0, dt, 8.0);
+      }
+      if (!c.actionDone && c.stateTimer < 0.85) {
+        c.actionDone = true;
+        c.miniMiracleCooldown = BALANCE_CONFIG.WOLF_MINI_MIRACLE_CD;
+        if (this._miracleSystem && this._miracleSystem.castMiniMiracle) {
+          let tx = c.x;
+          let ty = c.y;
+          if (mType === 'rain' && gameState.world.farms && gameState.world.farms.length > 0) {
+            tx = gameState.world.farms[0].x;
+            ty = gameState.world.farms[0].y;
+          }
+          this._miracleSystem.castMiniMiracle(mType, tx, ty);
+        }
+        c.stamina = Math.max(0, c.stamina - 14);
+        this.world.spawnSpark(c.x, c.y - c.renderH, '#ffe885');
+      }
+      if (c.stateTimer <= 0) {
+        c.miniMiracleType = null;
         this._enterWander(c);
       }
       return;
@@ -1141,10 +1244,11 @@ export class CreatureAISystem {
     const g = c.growth || 1;
 
     // 1. Ground shadow & Alignment aura ring scaled by growth
+    const sunDx = this.world.getSunShadowOffsetX ? this.world.getSunShadowOffsetX() * 0.65 * g : 0;
     ctx.save();
     ctx.fillStyle = 'rgba(12, 28, 18, 0.36)';
     ctx.beginPath();
-    ctx.ellipse(c.x, c.y + 2, 30 * g, 13 * g, 0, 0, Math.PI * 2);
+    ctx.ellipse(c.x + sunDx, c.y + 2, 30 * g, 13 * g, 0, 0, Math.PI * 2);
     ctx.fill();
 
     if (alignment >= 15) {

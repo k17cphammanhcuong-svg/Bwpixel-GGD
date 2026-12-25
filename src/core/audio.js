@@ -4,14 +4,33 @@ import { eventBus } from './eventBus.js';
  * Lightweight 8-bit Procedural Audio Engine (Web Audio API).
  * - Uses a SINGLE AudioContext lazily created & resumed on the first user gesture
  *   (required for iOS Safari / Chrome mobile autoplay policy).
- * - Subscribes to eventBus events with full destroy() cleanup.
- * - Zero persistent node leaks (oscillators & gain nodes disconnect cleanly onended).
+ * - Uses ONE reusable white-noise AudioBuffer with BiquadFilterNode sweeps for
+ *   authentic rain, fire, splash, roar, and thunder textures (zero buffer churn).
+ * - Melodic SFX are tuned to C Major (C4/E4/G4/C5/E5/G5/A5/C6) so chimes harmonize.
+ * - Subscribes to eventBus events with full destroy() cleanup and node disconnects.
  */
+
+// C Major tonic palette (Hz)
+const NOTE = Object.freeze({
+  C4: 261.63,
+  D4: 293.66,
+  E4: 329.63,
+  G4: 392.0,
+  A4: 440.0,
+  C5: 523.25,
+  D5: 587.33,
+  E5: 659.25,
+  G5: 783.99,
+  A5: 880.0,
+  C6: 1046.5,
+});
 
 export class AudioSystem {
   constructor() {
     this.ctx = null;
     this.muted = false;
+    this._noiseBuffer = null;
+    this._lastHarvestAt = 0;
     this._unsubs = [];
     this._unlock = this._unlock.bind(this);
   }
@@ -27,20 +46,32 @@ export class AudioSystem {
         if (p && p.speed > 200) this.playThrow();
       }),
       eventBus.on('world:resourceSplash', () => this.playSplash()),
-      eventBus.on('village:resourceDelivered', () => this.playChime(587.33, 880)),
+      eventBus.on('village:resourceDelivered', () => this.playChime(NOTE.G5, NOTE.C6)),
       eventBus.on('village:buildingCompleted', () => this.playFanfare()),
-      eventBus.on('villager:pray', () => this.playSoftPing(659.25)),
-      eventBus.on('CREATURE_PETTED', () => this.playChime(523.25, 783.99)),
+      eventBus.on('villager:pray', () => this.playSoftPing(NOTE.E5)),
+      eventBus.on('villager:needMet', () => this.playHarvest()),
+      eventBus.on('CREATURE_PETTED', () => this.playChime(NOTE.C5, NOTE.G5)),
       eventBus.on('CREATURE_SLAPPED', () => this.playSlap()),
       eventBus.on('CREATURE_SCARED_VILLAGER', () => this.playRoar()),
+      eventBus.on('CREATURE_EXTINGUISHED', () => this.playHeal()),
+      eventBus.on('CREATURE_CONFUSED', () => this.playConfused()),
+      eventBus.on('CREATURE_LEARNED', (p) => {
+        if (p && p.delta > 0) this.playSoftPing(NOTE.A5);
+        else this.playSoftPing(NOTE.D4);
+      }),
       eventBus.on('MIRACLE_CAST', (p) => {
         if (!p) return;
         if (p.type === 'rain') this.playRain();
         else if (p.type === 'fire') this.playFire();
-        else if (p.type === 'food') this.playChime(440, 659.25);
+        else if (p.type === 'food') this.playChime(NOTE.E5, NOTE.G5);
+        else if (p.type === 'heal') this.playHeal();
       }),
-      eventBus.on('CAMPFIRE_CREATED', () => this.playChime(392, 587.33)),
-      eventBus.on('SEASON_CHANGED', () => this.playSoftPing(523.25)),
+      eventBus.on('MIRACLE_HEAL', () => this.playHeal()),
+      eventBus.on('GODHAND_CALL_WOLF', () => this.playCallWolf()),
+      eventBus.on('WORLD_THUNDER', () => this.playThunder()),
+      eventBus.on('WORLD_BOAT_BELL', () => this.playBoatBell()),
+      eventBus.on('CAMPFIRE_CREATED', () => this.playChime(NOTE.G4, NOTE.D5)),
+      eventBus.on('SEASON_CHANGED', () => this.playSoftPing(NOTE.C5)),
     ];
   }
 
@@ -71,6 +102,18 @@ export class AudioSystem {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this._ensureNoiseBuffer();
+  }
+
+  _ensureNoiseBuffer() {
+    if (!this.ctx || this._noiseBuffer) return;
+    const len = Math.floor(this.ctx.sampleRate * 0.6);
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < len; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    this._noiseBuffer = buffer;
   }
 
   _canPlay() {
@@ -103,49 +146,129 @@ export class AudioSystem {
     osc.stop(now + duration + 0.02);
   }
 
+  _noise(duration, filterType, freqStart, freqEnd, volume = 0.05, delay = 0, q = 1.2) {
+    if (!this._canPlay()) return;
+    this._ensureNoiseBuffer();
+    if (!this._noiseBuffer) return;
+
+    const now = this.ctx.currentTime + delay;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.Q.setValueAtTime(q, now);
+    filter.frequency.setValueAtTime(freqStart, now);
+    if (freqEnd !== freqStart) {
+      filter.frequency.exponentialRampToValueAtTime(Math.max(30, freqEnd), now + duration);
+    }
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(volume, now + 0.016);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.ctx.destination);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    src.start(now);
+    src.stop(now + Math.min(duration + 0.03, 0.58));
+  }
+
   playGrab() {
-    this._tone('triangle', 260, 420, 0.08, 0.08);
+    this._tone('triangle', NOTE.C4, NOTE.G4, 0.08, 0.075);
   }
 
   playThrow() {
-    this._tone('sine', 420, 180, 0.14, 0.07);
+    this._tone('sine', NOTE.A4, NOTE.C4 * 0.72, 0.14, 0.065);
+    this._noise(0.1, 'bandpass', 900, 320, 0.03, 0, 1.5);
   }
 
   playSplash() {
-    this._tone('triangle', 320, 110, 0.16, 0.08);
-    this._tone('sine', 520, 240, 0.12, 0.05, 0.04);
+    this._noise(0.2, 'bandpass', 1400, 380, 0.065, 0, 1.0);
+    this._tone('triangle', NOTE.E4, NOTE.C4 * 0.45, 0.16, 0.06, 0.01);
+    this._tone('sine', NOTE.C5, NOTE.E4, 0.12, 0.04, 0.04);
   }
 
   playSlap() {
-    this._tone('sawtooth', 190, 75, 0.12, 0.09);
+    this._noise(0.08, 'highpass', 1200, 500, 0.08, 0, 0.9);
+    this._tone('sawtooth', 190, 75, 0.12, 0.085);
   }
 
   playRoar() {
-    this._tone('sawtooth', 140, 62, 0.28, 0.08);
+    this._noise(0.28, 'lowpass', 520, 140, 0.07, 0, 1.8);
+    this._tone('sawtooth', 140, 62, 0.28, 0.075);
+  }
+
+  playConfused() {
+    this._tone('triangle', NOTE.E4, NOTE.G4, 0.11, 0.045, 0);
+    this._tone('triangle', NOTE.G4, NOTE.A4, 0.14, 0.045, 0.1);
   }
 
   playSoftPing(freq) {
-    this._tone('sine', freq, freq * 1.12, 0.15, 0.035);
+    this._tone('sine', freq, freq * 1.06, 0.15, 0.032);
+  }
+
+  playHarvest() {
+    if (!this._canPlay()) return;
+    const now = this.ctx.currentTime;
+    if (now - this._lastHarvestAt < 1.2) return;
+    this._lastHarvestAt = now;
+    this._tone('triangle', NOTE.C5, NOTE.E5, 0.09, 0.028, 0);
   }
 
   playChime(f1, f2) {
-    this._tone('triangle', f1, f1, 0.11, 0.06, 0);
-    this._tone('triangle', f2, f2 * 1.05, 0.18, 0.06, 0.08);
+    this._tone('triangle', f1, f1, 0.11, 0.055, 0);
+    this._tone('triangle', f2, f2 * 1.02, 0.18, 0.055, 0.08);
   }
 
   playRain() {
-    this._tone('sine', 587, 440, 0.16, 0.05, 0);
-    this._tone('sine', 784, 587, 0.18, 0.05, 0.08);
+    this._noise(0.42, 'bandpass', 1800, 900, 0.05, 0, 0.8);
+    this._tone('sine', NOTE.G5, NOTE.E5, 0.15, 0.04, 0);
+    this._tone('sine', NOTE.E5, NOTE.C5, 0.17, 0.04, 0.09);
   }
 
   playFire() {
-    this._tone('sawtooth', 240, 95, 0.22, 0.08, 0);
-    this._tone('square', 160, 65, 0.2, 0.05, 0.05);
+    this._noise(0.32, 'lowpass', 950, 160, 0.085, 0, 1.0);
+    this._tone('sawtooth', 240, 95, 0.22, 0.07, 0);
+    this._tone('square', 160, 65, 0.18, 0.04, 0.05);
+  }
+
+  playHeal() {
+    // Shimmering C-major triad arpeggio (C5 -> E5 -> G5 -> C6)
+    this._tone('triangle', NOTE.C5, NOTE.C5, 0.16, 0.055, 0);
+    this._tone('triangle', NOTE.E5, NOTE.E5, 0.16, 0.055, 0.07);
+    this._tone('triangle', NOTE.G5, NOTE.G5, 0.18, 0.06, 0.14);
+    this._tone('sine', NOTE.C6, NOTE.C6 * 1.02, 0.26, 0.055, 0.21);
+  }
+
+  playCallWolf() {
+    // Gentle 2-note whistle glide (G5 -> C6)
+    this._tone('sine', NOTE.G5, NOTE.A5, 0.12, 0.055, 0);
+    this._tone('sine', NOTE.A5, NOTE.C6, 0.19, 0.06, 0.12);
+  }
+
+  playThunder() {
+    // Distant filtered noise rumble + soft sub thump
+    this._noise(0.5, 'lowpass', 220, 60, 0.14, 0, 1.5);
+    this._tone('sawtooth', 78, 38, 0.36, 0.065, 0);
+  }
+
+  playBoatBell() {
+    // Warm dual-harmonic brass bell (G5 + C6 shimmer)
+    this._tone('sine', NOTE.G5, NOTE.G5, 0.34, 0.065, 0);
+    this._tone('triangle', NOTE.C6, NOTE.C6, 0.24, 0.035, 0);
+    this._tone('sine', NOTE.G5, NOTE.G5, 0.38, 0.055, 0.28);
   }
 
   playFanfare() {
-    this._tone('triangle', 523.25, 523.25, 0.12, 0.07, 0);
-    this._tone('triangle', 659.25, 659.25, 0.12, 0.07, 0.1);
-    this._tone('triangle', 783.99, 1046.5, 0.24, 0.08, 0.2);
+    this._tone('triangle', NOTE.C5, NOTE.C5, 0.12, 0.065, 0);
+    this._tone('triangle', NOTE.E5, NOTE.E5, 0.12, 0.065, 0.1);
+    this._tone('triangle', NOTE.G5, NOTE.C6, 0.26, 0.075, 0.2);
   }
 }

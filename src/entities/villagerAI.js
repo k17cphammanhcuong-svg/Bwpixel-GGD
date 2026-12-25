@@ -160,6 +160,26 @@ export class VillagerAISystem {
           v.energy = Math.min(100, v.energy + 18);
           this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
         }
+      }),
+
+      // Autumn Harvest Festival -> villagers gather around Shrine & celebrate
+      eventBus.on('WORLD_FESTIVAL', () => {
+        const shrine = this.world.findBuildingByType('shrine');
+        const cx = shrine ? shrine.x : gameState.world.island.cx;
+        const cy = shrine ? shrine.y : gameState.world.island.cy;
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.grabbed || v.state === VILLAGER_STATE.FLEE) continue;
+          const angle = (i / Math.max(1, villagers.length)) * Math.PI * 2;
+          v.state = VILLAGER_STATE.PRAY;
+          v.targetId = shrine ? shrine.id : 'festival';
+          v.targetX = cx + Math.cos(angle) * 58;
+          v.targetY = cy + 20 + Math.sin(angle) * 32;
+          v.faith = Math.min(100, v.faith + 15);
+          v.celebrateTimer = 6.0;
+          v.thinkTimer = 8.0;
+        }
       })
     );
   }
@@ -223,9 +243,9 @@ export class VillagerAISystem {
         faith: s.faith,
         // Utility AI state
         state: VILLAGER_STATE.IDLE,
-        discipleRole: null, // 'wood' | 'stone' | 'build' | null
+        discipleRole: null, // 'farm' | 'wood' | 'stone' | 'build' | null
         discipleTimer: 0,
-        needIcon: null, // 'food' | 'wood' | 'stone' | 'sleep' | 'pray' | null
+        needIcon: null, // 'food' | 'farm' | 'wood' | 'stone' | 'sleep' | 'pray' | null
         thinkTimer: 0.1 + i * 0.15,
         actionTimer: 0,
         targetId: null,
@@ -235,6 +255,14 @@ export class VillagerAISystem {
         walkPhase: i * 1.1,
         bobPhase: i * 0.9,
       });
+    }
+
+    // Restore extra villagers saved from Auto-Save (clamped to housingCap)
+    const targetPop = Math.min(gameState.village.housingCap || 8, this.world._savedVillagerCount || 0);
+    while (list.length < targetPop) {
+      const gender = list.length % 2 === 0 ? 'male' : 'female';
+      const angle = list.length * 1.1;
+      this.spawnVillager(gender, cx + Math.cos(angle) * 62, cy + Math.sin(angle) * 40);
     }
   }
 
@@ -781,7 +809,7 @@ export class VillagerAISystem {
 
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      if (r.grabbed || r.inWater || r.burning) continue;
+      if (r.grabbed || r.inWater || r.burning || r.stage === 'stump') continue;
       if (r.kind !== kind) continue;
 
       let assigned = 0;
@@ -1076,6 +1104,15 @@ export class VillagerAISystem {
         if (v.state === VILLAGER_STATE.GATHER_WOOD) {
           gameState.village.wood += Math.max(1, Math.round(6 * harvestMult));
           this.world.spawnDust(v.targetX, v.targetY - 6, 4, '#c8a96e');
+          if (this.world.chopTree) {
+            const resources = gameState.world.resources;
+            for (let k = 0; k < resources.length; k++) {
+              if (resources[k].id === v.targetId) {
+                this.world.chopTree(resources[k]);
+                break;
+              }
+            }
+          }
         } else {
           gameState.village.stone += Math.max(1, Math.round(5 * harvestMult));
           this.world.spawnDust(v.targetX, v.targetY - 6, 4, '#90a4ae');
@@ -1233,11 +1270,12 @@ export class VillagerAISystem {
         ? Math.abs(Math.sin(gameState.time * 13 + v.bobPhase)) * 5.5
         : 0;
 
-    // Ground shadow
+    // Ground shadow shifted subtly by sun angle
+    const sunDx = this.world.getSunShadowOffsetX ? this.world.getSunShadowOffsetX() * heightScale * 0.55 : 0;
     ctx.save();
     ctx.fillStyle = `rgba(12, 28, 18, ${shadowAlpha.toFixed(2)})`;
     ctx.beginPath();
-    ctx.ellipse(v.x, v.y + 1, 10 * heightScale, 4.5 * heightScale, 0, 0, Math.PI * 2);
+    ctx.ellipse(v.x + sunDx, v.y + 1, 10 * heightScale, 4.5 * heightScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Hover highlight ring
@@ -1261,11 +1299,19 @@ export class VillagerAISystem {
     const drawX = v.x;
     const drawY = v.y - v.z + waterBob - walkBob + prayBob - celebrateBob;
     const img = gameState.assets.images[v.spriteKey];
+    const isWorking =
+      !v.grabbed &&
+      v.z === 0 &&
+      (v.state === VILLAGER_STATE.FARM ||
+        v.state === VILLAGER_STATE.GATHER_WOOD ||
+        v.state === VILLAGER_STATE.GATHER_STONE ||
+        v.state === VILLAGER_STATE.BUILD);
+    const workTilt = isWorking ? Math.sin(v.walkPhase) * 0.11 : 0;
 
     ctx.save();
     ctx.translate(drawX, drawY);
-    if (v.angle !== 0) {
-      ctx.rotate(v.angle);
+    if (v.angle !== 0 || workTilt !== 0) {
+      ctx.rotate(v.angle + workTilt);
     }
     ctx.scale(v.scaleX * v.facing, v.scaleY);
 

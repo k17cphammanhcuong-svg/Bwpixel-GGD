@@ -134,6 +134,24 @@ function createMiracleZonePool() {
   return zones;
 }
 
+export const BALANCE_CONFIG = Object.freeze({
+  MIRACLE_HEAL_COST: 16,
+  MIRACLE_HEAL_RADIUS: 130,
+  MIRACLE_HEAL_ENERGY: 45,
+  MIRACLE_HEAL_FAITH: 16,
+  MIRACLE_HEAL_MOOD: 0.22,
+  TREE_CHOPS_TO_STUMP: 5,
+  STUMP_REGROW_SEC: 48,
+  MIN_MATURE_TREES: 2,
+  WOLF_MINI_MIRACLE_CD: 45,
+  WOLF_MINI_SCALE: 0.55,
+  WOLF_CALL_COOLDOWN: 6,
+  WORLD_EVENT_MIN_SEC: 95,
+  WORLD_EVENT_MAX_SEC: 120,
+  FESTIVAL_MANA_BONUS: 28,
+  AUTOSAVE_INTERVAL: 15,
+});
+
 export function createInitialGameState() {
   return {
     time: 0,
@@ -170,6 +188,24 @@ export function createInitialGameState() {
       farms: [],
       /** @type {Array<object>} */
       effects: createEffectPool(),
+      event: {
+        type: 'none', // 'none' | 'storm' | 'boat' | 'festival'
+        phase: 'calm', // 'calm' | 'telegraph' | 'active'
+        timer: 0,
+        nextTimer: 100,
+        lightningTimer: 0,
+        lightningAlpha: 0,
+        lightningX: WORLD_WIDTH * 0.5,
+        lightningY: WORLD_HEIGHT * 0.5,
+        dropDone: false,
+      },
+      callRing: {
+        active: false,
+        x: 0,
+        y: 0,
+        timer: 0,
+        duration: 1.1,
+      },
     },
     season: {
       index: 0,

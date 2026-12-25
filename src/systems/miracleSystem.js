@@ -1,13 +1,15 @@
 import { eventBus } from '../core/eventBus.js';
-import { gameState } from '../core/gameState.js';
+import { gameState, BALANCE_CONFIG } from '../core/gameState.js';
 
 /**
- * Miracle System (Milestone 4 — v0.4-miracles).
- * - Implements a lightweight $1 Unistroke Recognizer (32-point resample + golden-section search)
- *   supporting 3 mouse & touch friendly gestures:
+ * Miracle System (Milestone 10 — v1.0).
+ * - Lightweight $1 Unistroke Recognizer (32-point resample + golden-section search)
+ *   supporting 4 mouse & touch friendly gestures:
  *     1. Circle ('O') -> Rain (cost: 15 Mana)
  *     2. Zigzag ('Z' / 'V') -> Fireball (cost: 20 Mana)
  *     3. Spiral ('@') or continuous Plus ('+') -> Food (cost: 18 Mana)
+ *     4. 'S' wave -> Heal (cost: 16 Mana)
+ * - Supports Creature castMiniMiracle(type, x, y) at 0.55x radius with 0 Mana cost.
  * - Uses pre-allocated zone pools and WorldSystem's pooled particles for 60 FPS mobile perf.
  */
 
@@ -15,12 +17,20 @@ export const MIRACLE_TYPE = Object.freeze({
   RAIN: 'rain',
   FIRE: 'fire',
   FOOD: 'food',
+  HEAL: 'heal',
 });
 
 export const MIRACLE_CONFIG = Object.freeze({
   rain: { cost: 15, color: '#4dd0e1', glow: 'rgba(77, 208, 225, 0.35)', radius: 135, duration: 6.5 },
   fire: { cost: 20, color: '#ff7043', glow: 'rgba(255, 112, 67, 0.38)', radius: 105, duration: 6.0 },
   food: { cost: 18, color: '#ffd54f', glow: 'rgba(255, 213, 79, 0.38)', radius: 120, duration: 0 },
+  heal: {
+    cost: BALANCE_CONFIG.MIRACLE_HEAL_COST,
+    color: '#69f0ae',
+    glow: 'rgba(105, 240, 174, 0.36)',
+    radius: BALANCE_CONFIG.MIRACLE_HEAL_RADIUS,
+    duration: 5.5,
+  },
 });
 
 const NUM_POINTS = 32;
@@ -254,6 +264,19 @@ function buildTemplates() {
     { x: 50, y: 100 },
   ]);
 
+  // 4. Heal: Smooth 'S' wave (top -> bottom, plus reverse)
+  const sCurve = [];
+  const sCurveRev = [];
+  for (let i = 0; i <= 24; i++) {
+    const t = i / 24;
+    const x = 50 + Math.sin(t * Math.PI * 2) * 48;
+    const y = t * 120;
+    sCurve.push({ x, y });
+    sCurveRev.push({ x: 100 - x, y });
+  }
+  add(MIRACLE_TYPE.HEAL, sCurve);
+  add(MIRACLE_TYPE.HEAL, sCurveRev);
+
   return templates;
 }
 
@@ -359,6 +382,8 @@ export class MiracleSystem {
       }
     } else if (type === MIRACLE_TYPE.FOOD) {
       this._castFood(x, y, cfg);
+    } else if (type === MIRACLE_TYPE.HEAL) {
+      this._castHeal(x, y, cfg, 1.0);
     }
 
     this._castPayload.type = type;
@@ -367,6 +392,35 @@ export class MiracleSystem {
     this._castPayload.radius = cfg.radius;
     eventBus.emit('MIRACLE_CAST', this._castPayload);
 
+    return true;
+  }
+
+  /**
+   * Autonomous mini-miracle cast by a trained White Wolf (0.55x radius, 0 player Mana).
+   */
+  castMiniMiracle(type, x, y) {
+    const cfg = MIRACLE_CONFIG[type];
+    if (!cfg) return false;
+    const scale = BALANCE_CONFIG.WOLF_MINI_SCALE;
+    const miniCfg = {
+      cost: 0,
+      color: cfg.color,
+      glow: cfg.glow,
+      radius: Math.round(cfg.radius * scale),
+      duration: Math.max(0, cfg.duration * 0.6),
+    };
+
+    if (type === MIRACLE_TYPE.RAIN) {
+      this._castRain(x, y, miniCfg);
+    } else if (type === MIRACLE_TYPE.HEAL) {
+      this._castHeal(x, y, miniCfg, scale);
+    } else if (type === MIRACLE_TYPE.FOOD) {
+      gameState.village.food += 12;
+      this.world.spawnSpark(x, y - 18, '#ffd54f');
+      this.world.spawnDust(x, y, 5, '#ffe082');
+    } else if (type === MIRACLE_TYPE.FIRE) {
+      this._castFire(x, y, miniCfg);
+    }
     return true;
   }
 
@@ -532,6 +586,63 @@ export class MiracleSystem {
     eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
   }
 
+  _castHeal(x, y, cfg, scale = 1.0) {
+    const r = cfg.radius;
+    const villagers = gameState.village.villagers;
+    const energyGain = Math.round(BALANCE_CONFIG.MIRACLE_HEAL_ENERGY * scale);
+    const faithGain = Math.round(BALANCE_CONFIG.MIRACLE_HEAL_FAITH * scale);
+
+    for (let i = 0; i < villagers.length; i++) {
+      const v = villagers[i];
+      if (Math.hypot(v.x - x, v.y - y) <= r + 40) {
+        v.energy = Math.min(100, v.energy + energyGain);
+        v.faith = Math.min(100, v.faith + faithGain);
+        v.celebrateTimer = 1.8;
+        if (v.state === 'Flee') {
+          v.fleeTimer = 0;
+          v.state = 'Idle';
+        }
+        this.world.spawnSpark(v.x, v.y - 34, '#69f0ae');
+      }
+    }
+
+    const wolf = gameState.creature;
+    if (wolf && Math.hypot(wolf.x - x, wolf.y - y) <= r + 45) {
+      wolf.stamina = Math.min(100, wolf.stamina + Math.round(35 * scale));
+      wolf.mood = Math.min(1, (wolf.mood ?? 0.6) + BALANCE_CONFIG.MIRACLE_HEAL_MOOD * scale);
+      wolf.happyTimer = 1.6;
+      if (wolf.phase === 'stunned' || wolf.phase === 'afraid') {
+        wolf.phase = 'wander';
+        wolf.stunTimer = 0;
+        wolf.feedbackType = 'pet';
+        wolf.feedbackTimer = 1.4;
+      }
+      this.world.spawnHeart(wolf.x, wolf.y - wolf.renderH);
+    }
+
+    const zone = this._acquireZone();
+    zone.active = true;
+    zone.type = MIRACLE_TYPE.HEAL;
+    zone.x = x;
+    zone.y = y;
+    zone.radius = r;
+    zone.life = cfg.duration;
+    zone.maxLife = cfg.duration;
+    zone.tickTimer = 1.6;
+    zone.effectTimer = 0;
+
+    this.world.spawnSpark(x, y - 20, '#69f0ae');
+    this.world.spawnSpark(x - 16, y - 10, '#b9f6ca');
+    this.world.spawnSpark(x + 16, y - 10, '#b9f6ca');
+
+    if (scale >= 0.9) {
+      this._alignPayload.delta = 8;
+      this._alignPayload.reason = 'miracle_heal';
+      eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+      eventBus.emit('MIRACLE_HEAL', { x, y, radius: r });
+    }
+  }
+
   update(dt) {
     const m = gameState.miracle;
     if (m.feedbackTimer > 0) {
@@ -562,6 +673,11 @@ export class MiracleSystem {
           const fx = z.x + (Math.random() - 0.5) * z.radius * 1.1;
           const fy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
           this.world.spawnFlame(fx, fy);
+        } else if (z.type === MIRACLE_TYPE.HEAL) {
+          z.effectTimer = 0.16;
+          const hx = z.x + (Math.random() - 0.5) * z.radius * 1.1;
+          const hy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
+          this.world.spawnSpark(hx, hy - 6, '#69f0ae');
         } else if (z.type === 'campfire') {
           z.effectTimer = 0.11;
           const fx = z.x + (Math.random() - 0.5) * 14;
@@ -579,6 +695,8 @@ export class MiracleSystem {
         } else if (z.type === MIRACLE_TYPE.FIRE) {
           z.tickTimer = 1.6;
           this._tickFireScorch(z);
+        } else if (z.type === MIRACLE_TYPE.HEAL) {
+          z.tickTimer = 1.8;
         } else if (z.type === 'campfire') {
           z.tickTimer = 2.0;
         }
@@ -587,11 +705,16 @@ export class MiracleSystem {
   }
 
   _tickRainGrowth(z) {
+    // Regrow stumps inside Rain radius immediately (+45%)
+    if (this.world.regrowStumpsInRadius) {
+      this.world.regrowStumpsInRadius(z.x, z.y, z.radius, 0.45);
+    }
+
     // Hydrate nearby trees with a happy lush growth bounce
     const resources = gameState.world.resources;
     for (let i = 0; i < resources.length; i++) {
       const r = resources[i];
-      if (r.kind === 'wood' && Math.hypot(r.x - z.x, r.y - z.y) <= z.radius) {
+      if (r.kind === 'wood' && r.stage !== 'stump' && Math.hypot(r.x - z.x, r.y - z.y) <= z.radius) {
         r.scaleX = 1.14;
         r.scaleY = 0.88;
         this.world.spawnSpark(r.x, r.y - 46, '#a5d6a7');
@@ -671,6 +794,21 @@ export class MiracleSystem {
         ctx.fillRect(cx - 5, cy - 10, 10, 8);
         ctx.fillStyle = '#fff59d';
         ctx.fillRect(cx - 2, cy - 8, 4, 5);
+      } else if (z.type === MIRACLE_TYPE.HEAL) {
+        // Emerald healing sanctuary ring with crisp pixel cross
+        ctx.fillStyle = `rgba(105, 240, 174, ${(0.22 * fade).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(z.x, z.y, z.radius * 0.72, z.radius * 0.44, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(185, 246, 202, ${(0.6 * fade).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const cx = Math.round(z.x);
+        const cy = Math.round(z.y - 4);
+        ctx.fillStyle = `rgba(255, 255, 255, ${(0.78 * fade).toFixed(2)})`;
+        ctx.fillRect(cx - 2, cy - 7, 4, 14);
+        ctx.fillRect(cx - 7, cy - 2, 14, 4);
       } else if (z.type === MIRACLE_TYPE.FIRE) {
         // Scorched glowing ember ring
         ctx.fillStyle = `rgba(255, 87, 34, ${(0.26 * fade).toFixed(2)})`;

@@ -26,6 +26,7 @@ export class HudUI {
     // Cached hit rects for the two tiny utility icons (updated in render)
     this._helpRect = { x: 14, y: 52, w: 26, h: 26 };
     this._muteRect = { x: 46, y: 52, w: 26, h: 26 };
+    this._resetRect = { x: 14, y: 162, w: 68, h: 20 };
   }
 
   init() {
@@ -54,7 +55,7 @@ export class HudUI {
   }
 
   /**
-   * Handles screen-space clicks on the tiny '?' or Mute utility icons.
+   * Handles screen-space clicks on the tiny '?' or Mute utility icons (and Reset inside '?').
    * Returns true if the click was consumed by the HUD.
    */
   handleScreenTap(sx, sy) {
@@ -69,6 +70,26 @@ export class HudUI {
     if (this.audio && sx >= m.x && sx <= m.x + m.w && sy >= m.y && sy <= m.y + m.h) {
       this.audio.toggleMute();
       return true;
+    }
+
+    if (this._showGuide) {
+      const r = this._resetRect;
+      if (sx >= r.x && sx <= r.x + r.w && sy >= r.y && sy <= r.y + r.h) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem('bw2_pixel_village_save_v1');
+            localStorage.removeItem('bw2_pixel_season_v1');
+            localStorage.removeItem('bw2_pixel_creature_weights_v1');
+            localStorage.removeItem('bw2_pixel_creature_meta_v1');
+          }
+          if (typeof window !== 'undefined' && window.location) {
+            window.location.reload();
+          }
+        } catch {
+          // Ignore
+        }
+        return true;
+      }
     }
 
     return false;
@@ -282,8 +303,8 @@ export class HudUI {
 
   _renderGestureGuideCard(ctx, x, y) {
     const w = 152;
-    const h = 68;
-    ctx.fillStyle = 'rgba(13, 27, 42, 0.76)';
+    const h = 112;
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.78)';
     ctx.fillRect(x, y, w, h);
     ctx.strokeStyle = 'rgba(255, 232, 163, 0.45)';
     ctx.lineWidth = 1.5;
@@ -294,11 +315,29 @@ export class HudUI {
     ctx.textBaseline = 'middle';
 
     ctx.fillStyle = '#80f5ff';
-    ctx.fillText('O   Mua (15)', x + 10, y + 15);
+    ctx.fillText('O   Mua  (15)', x + 10, y + 14);
     ctx.fillStyle = '#ff8a65';
-    ctx.fillText('Z/V Lua (20)', x + 10, y + 34);
+    ctx.fillText('Z/V Lua  (20)', x + 10, y + 32);
     ctx.fillStyle = '#ffd54f';
-    ctx.fillText('@/+ An  (18)', x + 10, y + 53);
+    ctx.fillText('@/+ An   (18)', x + 10, y + 50);
+    ctx.fillStyle = '#69f0ae';
+    ctx.fillText('S   Lanh (16)', x + 10, y + 68);
+
+    // Tiny Reset save button inside '?' card (keeps main HUD completely clean)
+    const r = this._resetRect;
+    r.x = x + 10;
+    r.y = y + 84;
+    r.w = 64;
+    r.h = 19;
+    ctx.fillStyle = 'rgba(183, 28, 28, 0.45)';
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = 'rgba(239, 154, 154, 0.65)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.font = 'bold 10px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffebee';
+    ctx.fillText('Reset', r.x + r.w * 0.5, r.y + r.h * 0.5 + 1);
   }
 
   _renderSeasonBadge(ctx, x, y, w, h) {
