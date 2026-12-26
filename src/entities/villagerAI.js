@@ -5,6 +5,8 @@ import {
   resolveEatAction,
   computeFearBeliefFromPanic,
   computeLandmarkBonuses,
+  computeWorshipDanceBonus,
+  classifyVillagerEmotion,
 } from '../core/balance.js';
 
 /**
@@ -56,6 +58,11 @@ export class VillagerAISystem {
     this._roleCounts = { farm: 0, wood: 0, stone: 0, build: 0, pray: 0, social: 0 };
     this._steerPt = { x: 0, y: 0 };
     this._popGrowthTimer = 18;
+    this._worshipCircleCount = 0;
+    this._worshipHubX = 0;
+    this._worshipHubY = 0;
+    this._worshipDanceChimeCd = 0;
+    this._worshipDancePayload = { count: 0, x: 0, y: 0 };
   }
 
   destroy() {
@@ -81,7 +88,39 @@ export class VillagerAISystem {
           const dist = Math.hypot(v.x - payload.x, v.y - payload.y);
           if (dist <= 220) {
             v.faith = Math.min(100, v.faith + 16);
+            v.emotion = Math.min(100, (v.emotion || 0) + 14);
             this.world.spawnSpark(v.x, v.y - 34, '#ffe885');
+          }
+        }
+      }),
+
+      // Shrine Offerings inspire devotion & joy across nearby villagers
+      eventBus.on('village:offering', (payload) => {
+        if (!payload) return;
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.grabbed) continue;
+          if (Math.hypot(v.x - payload.x, v.y - payload.y) <= 260) {
+            v.faith = Math.min(100, v.faith + 14);
+            v.emotion = Math.min(100, (v.emotion || 0) + 22);
+            v.celebrateTimer = Math.max(v.celebrateTimer || 0, 1.8);
+            this.world.spawnSpark(v.x, v.y - 34, '#e1bee7');
+          }
+        }
+      }),
+
+      // God Hand throwing a villager instills fear in the victim and nearby witnesses
+      eventBus.on('godhand:throw', (payload) => {
+        if (!payload || payload.targetType !== 'villager' || !payload.target) return;
+        const thrown = payload.target;
+        thrown.emotion = Math.max(-100, (thrown.emotion || 0) - 26);
+        const villagers = gameState.village.villagers;
+        for (let i = 0; i < villagers.length; i++) {
+          const v = villagers[i];
+          if (v.id === thrown.id || v.grabbed) continue;
+          if (Math.hypot(v.x - thrown.x, v.y - thrown.y) <= 185) {
+            v.emotion = Math.max(-100, (v.emotion || 0) - 12);
           }
         }
       }),
@@ -106,6 +145,7 @@ export class VillagerAISystem {
             v.targetX = v.x + nx * 130;
             v.targetY = v.y + ny * 110;
             v.faith = Math.max(0, v.faith - 6);
+            v.emotion = Math.max(-100, (v.emotion || 0) - 28);
             v.needIcon = 'scared';
             panicked++;
           }
@@ -139,6 +179,7 @@ export class VillagerAISystem {
             v.fleeTimer = 3.2;
             v.targetX = v.x + nx * 150;
             v.targetY = v.y + ny * 120;
+            v.emotion = Math.max(-100, (v.emotion || 0) - 34);
             v.needIcon = 'scared';
             panicked++;
           } else if (
@@ -148,6 +189,7 @@ export class VillagerAISystem {
             payload.type === 'forest'
           ) {
             v.faith = Math.min(100, v.faith + (payload.type === 'heal' ? 18 : 14));
+            v.emotion = Math.min(100, (v.emotion || 0) + 20);
             v.celebrateTimer = 2.0;
             const sparkColor =
               payload.type === 'food'
@@ -201,6 +243,7 @@ export class VillagerAISystem {
           v.state = VILLAGER_STATE.SLEEP; // Rest & warm up cleanly
           v.thinkTimer = 5.5;
           v.faith = Math.min(100, v.faith + 14);
+          v.emotion = Math.min(100, (v.emotion || 0) + 16);
           v.energy = Math.min(100, v.energy + 18);
           this.world.spawnSpark(v.x, v.y - 34, '#ffe082');
         }
@@ -221,6 +264,7 @@ export class VillagerAISystem {
           v.targetX = cx + Math.cos(angle) * 58;
           v.targetY = cy + 20 + Math.sin(angle) * 32;
           v.faith = Math.min(100, v.faith + 15);
+          v.emotion = Math.min(100, (v.emotion || 0) + 24);
           v.celebrateTimer = 6.0;
           v.thinkTimer = 8.0;
         }
@@ -283,15 +327,18 @@ export class VillagerAISystem {
         mass: 0.65,
         grabbed: false,
         inWater: false,
-        // Core 3 stats (0..100)
+        // Core 3 stats (0..100) + Emotional Memory (-100 Terrified .. +100 Devout)
         hunger: s.hunger,
         energy: s.energy,
         faith: s.faith,
+        emotion: 14,
+        inWorshipCircle: false,
+        dancePhase: i * 0.65,
         // Utility AI state
         state: VILLAGER_STATE.IDLE,
-        discipleRole: null, // 'farm' | 'wood' | 'stone' | 'build' | null
+        discipleRole: null, // 'farm' | 'wood' | 'stone' | 'build' | 'breeder' | 'worship' | null
         discipleTimer: 0,
-        needIcon: null, // 'food' | 'farm' | 'wood' | 'stone' | 'sleep' | 'pray' | 'social' | 'shelter' | null
+        needIcon: null,
         thinkTimer: 0.1 + i * 0.15,
         actionTimer: 0,
         socialCooldown: 10 + i * 4,
@@ -518,25 +565,43 @@ export class VillagerAISystem {
         v.energy = Math.max(0, v.energy - dt * drain);
       }
 
+      // Emotional memory gently drifts back toward calm over time & affects labor/fear
+      if (typeof v.emotion !== 'number') v.emotion = 10;
+      if (v.emotion > 0) v.emotion = Math.max(0, v.emotion - dt * 0.42);
+      else if (v.emotion < 0) v.emotion = Math.min(0, v.emotion + dt * 0.42);
+      const emoInfo = classifyVillagerEmotion(v.emotion);
+      if (
+        emoInfo.workMult > 1.0 &&
+        v.actionTimer > 0 &&
+        (v.state === VILLAGER_STATE.FARM ||
+          v.state === VILLAGER_STATE.GATHER_WOOD ||
+          v.state === VILLAGER_STATE.GATHER_STONE ||
+          v.state === VILLAGER_STATE.BUILD ||
+          v.state === VILLAGER_STATE.PRAY)
+      ) {
+        v.actionTimer += dt * (emoInfo.workMult - 1.0);
+      }
+
       if (v.celebrateTimer > 0) {
         v.celebrateTimer = Math.max(0, v.celebrateTimer - dt);
       }
 
-      // Cautiously sidestep if an Evil God Hand hovers right above the villager
+      // Cautiously sidestep if an Evil God Hand or Terrified/Anxious villager feels God Hand close above
       const hand = gameState.godHand;
       if (
         hand.visible &&
-        gameState.belief.alignment <= -30 &&
+        (gameState.belief.alignment <= -30 || emoInfo.isFearful) &&
         v.state !== VILLAGER_STATE.FLEE
       ) {
         const hdx = v.x - hand.x;
         const hdy = v.y - hand.y;
         const hDist = Math.hypot(hdx, hdy);
-        if (hDist > 1 && hDist < 58) {
+        if (hDist > 1 && hDist < 62) {
           const nx = hdx / hDist;
           const ny = hdy / hDist;
-          const sx = v.x + nx * 30 * dt;
-          const sy = v.y + ny * 30 * dt;
+          const sidestepSpd = emoInfo.key === 'terrified' ? 38 : 30;
+          const sx = v.x + nx * sidestepSpd * dt;
+          const sy = v.y + ny * sidestepSpd * dt;
           if (this.world.isPointOnIsland(sx, sy) && !this.world.isPointInWesternWater(sx, sy)) {
             v.x = sx;
             v.y = sy;
@@ -590,8 +655,68 @@ export class VillagerAISystem {
       this._updateNeedIcon(v, isStorm);
     }
 
+    this._updateWorshipCircle(villagers, dt);
     this._resolveVillagerSeparation();
     this._updatePopulationGrowth(dt);
+  }
+
+  /**
+   * Detects synchronized Worship Circle Dances around built Shrine / Altar / Wonder (Zero-GC).
+   */
+  _updateWorshipCircle(villagers, dt) {
+    if (this._worshipDanceChimeCd > 0) {
+      this._worshipDanceChimeCd = Math.max(0, this._worshipDanceChimeCd - dt);
+    }
+
+    const shrine = this.world.findBuildingByType('shrine');
+    const altar = this.world.findBuildingByType('altar');
+    const wonder = this.world.findBuildingByType('wonder');
+    const hub = shrine && shrine.built ? shrine : altar && altar.built ? altar : wonder && wonder.built ? wonder : null;
+
+    if (!hub) {
+      this._worshipCircleCount = 0;
+      for (let i = 0; i < villagers.length; i++) villagers[i].inWorshipCircle = false;
+      return;
+    }
+
+    // Count praying villagers around the primary sacred hub (or Altar/Wonder if nearer)
+    let shrineCount = 0;
+    let altarCount = 0;
+    for (let i = 0; i < villagers.length; i++) {
+      const v = villagers[i];
+      v.inWorshipCircle = false;
+      if (v.grabbed || v.z > 0 || v.state !== VILLAGER_STATE.PRAY) continue;
+      if (shrine && shrine.built && Math.hypot(v.x - shrine.x, v.y - shrine.y) <= 125) {
+        shrineCount++;
+      } else if (altar && altar.built && Math.hypot(v.x - altar.x, v.y - altar.y) <= 125) {
+        altarCount++;
+      }
+    }
+
+    const activeHub = altarCount >= 2 && altarCount > shrineCount ? altar : shrine;
+    const dancers = activeHub === altar ? altarCount : shrineCount;
+    const prevCount = this._worshipCircleCount;
+    this._worshipCircleCount = dancers;
+
+    if (activeHub && dancers >= 2) {
+      this._worshipHubX = activeHub.x;
+      this._worshipHubY = activeHub.y;
+      for (let i = 0; i < villagers.length; i++) {
+        const v = villagers[i];
+        if (v.grabbed || v.z > 0 || v.state !== VILLAGER_STATE.PRAY) continue;
+        if (Math.hypot(v.x - activeHub.x, v.y - activeHub.y) <= 125) {
+          v.inWorshipCircle = true;
+          v.dancePhase = (v.dancePhase || 0) + dt * 6.5;
+        }
+      }
+      if (prevCount < 2 && this._worshipDanceChimeCd <= 0) {
+        this._worshipDanceChimeCd = 14;
+        this._worshipDancePayload.count = dancers;
+        this._worshipDancePayload.x = activeHub.x;
+        this._worshipDancePayload.y = activeHub.y;
+        eventBus.emit('VILLAGE_WORSHIP_DANCE', this._worshipDancePayload);
+      }
+    }
   }
 
   spawnVillager(gender, x, y) {
@@ -620,6 +745,9 @@ export class VillagerAISystem {
       hunger: 20,
       energy: 86,
       faith: 60,
+      emotion: 16,
+      inWorshipCircle: false,
+      dancePhase: idx * 0.65,
       state: VILLAGER_STATE.IDLE,
       discipleRole: null,
       discipleTimer: 0,
@@ -641,14 +769,23 @@ export class VillagerAISystem {
   }
 
   _updatePopulationGrowth(dt) {
-    this._popGrowthTimer -= dt;
+    const village = gameState.village;
+    let hasBreeder = false;
+    for (let i = 0; i < village.villagers.length; i++) {
+      const ov = village.villagers[i];
+      if (ov.discipleRole === 'breeder' && ov.discipleTimer > 0) {
+        hasBreeder = true;
+        break;
+      }
+    }
+
+    this._popGrowthTimer -= dt * (hasBreeder ? 1.85 : 1.0);
     if (this._popGrowthTimer > 0) return;
     this._popGrowthTimer = 18;
 
-    const village = gameState.village;
     const cap = Math.min(village.maxPop || 20, village.housingCap || 8);
     if (village.villagers.length >= cap) return;
-    if (village.food < 32) return;
+    if (village.food < (hasBreeder ? 24 : 32)) return;
 
     const house = this.world.findBuiltHouse();
     if (!house) return;
@@ -760,7 +897,76 @@ export class VillagerAISystem {
       return;
     }
 
-    // 2. Check nearby wood or stone resource
+    // 2. Check nearby built Shrine or Altar -> Worshipper Disciple (initiates Worship Circle Dance!)
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.built && (b.type === 'shrine' || b.type === 'altar') && Math.hypot(v.x - b.x, v.y - b.y) <= DISCIPLE_RADIUS + 16) {
+        const ringAng = (v.idNum || 1) * GOLDEN_ANGLE;
+        v.discipleRole = 'worship';
+        v.discipleTimer = DISCIPLE_DURATION;
+        v.state = VILLAGER_STATE.PRAY;
+        v.targetId = b.id;
+        v.targetX = b.x + Math.cos(ringAng) * 48;
+        v.targetY = b.y + 20 + Math.sin(ringAng) * 24;
+        v.actionTimer = 0;
+        v.thinkTimer = 3.0;
+        v.faith = Math.min(100, v.faith + 10);
+        v.emotion = Math.min(100, (v.emotion || 0) + 14);
+        this.world.spawnSpark(v.x, v.y - 34, '#80f5ff');
+        if (this.world.spawnFloatingText) {
+          this.world.spawnFloatingText('Cúng tế!', v.x, v.y - 44, '#80f5ff');
+        }
+        // Gently invite 1 nearby idle/calm villager to join the Worship Circle
+        const villagers = gameState.village.villagers;
+        for (let j = 0; j < villagers.length; j++) {
+          const ov = villagers[j];
+          if (ov.id === v.id || ov.grabbed || ov.state === VILLAGER_STATE.FLEE || ov.discipleTimer > 0) continue;
+          if (Math.hypot(ov.x - b.x, ov.y - b.y) <= 190 && ov.hunger < 62 && ov.energy > 34) {
+            const ang2 = (ov.idNum || 2) * GOLDEN_ANGLE;
+            this._enterState(ov, VILLAGER_STATE.PRAY);
+            ov.targetId = b.id;
+            ov.targetX = b.x + Math.cos(ang2) * 50;
+            ov.targetY = b.y + 20 + Math.sin(ang2) * 24;
+            ov.thinkTimer = 5.0;
+            break;
+          }
+        }
+        this._disciplePayload.villager = v;
+        this._disciplePayload.role = 'worship';
+        eventBus.emit('villager:discipleAssigned', this._disciplePayload);
+        return;
+      }
+    }
+
+    // 3. Check nearby built House -> Breeder Disciple (accelerates family growth!)
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (b.built && b.type === 'house' && Math.hypot(v.x - b.x, v.y - b.y) <= DISCIPLE_RADIUS + 10) {
+        v.discipleRole = 'breeder';
+        v.discipleTimer = DISCIPLE_DURATION;
+        v.state = VILLAGER_STATE.SOCIAL;
+        v.socialCooldown = 0;
+        v.targetId = b.id;
+        v.targetX = b.x + (v.x < b.x ? -22 : 22);
+        v.targetY = b.y + 20;
+        v.actionTimer = 0;
+        v.thinkTimer = 2.5;
+        v.faith = Math.min(100, v.faith + 8);
+        v.emotion = Math.min(100, (v.emotion || 0) + 16);
+        if (this.world.spawnHeart) {
+          this.world.spawnHeart(v.x, v.y - 36);
+        }
+        if (this.world.spawnFloatingText) {
+          this.world.spawnFloatingText('Sinh sản!', v.x, v.y - 44, '#ff80ab');
+        }
+        this._disciplePayload.villager = v;
+        this._disciplePayload.role = 'breeder';
+        eventBus.emit('villager:discipleAssigned', this._disciplePayload);
+        return;
+      }
+    }
+
+    // 4. Check nearby wood or stone resource
     const resources = gameState.world.resources;
     let nearestRes = null;
     let nearestDist = DISCIPLE_RADIUS;
@@ -799,18 +1005,6 @@ export class VillagerAISystem {
       this._disciplePayload.role = role;
       eventBus.emit('villager:discipleAssigned', this._disciplePayload);
       return;
-    }
-
-    // 3. Check nearby Shrine -> Pray
-    const shrine = this.world.findBuildingByType('shrine');
-    if (shrine && Math.hypot(v.x - shrine.x, v.y - shrine.y) <= DISCIPLE_RADIUS + 14) {
-      v.state = VILLAGER_STATE.PRAY;
-      v.targetId = shrine.id;
-      v.targetX = shrine.x + (v.x < shrine.x ? -28 : 28);
-      v.targetY = shrine.y + 24;
-      v.actionTimer = 0;
-      v.thinkTimer = 2.5;
-      this.world.spawnSpark(v.x, v.y - 34, '#80f5ff');
     }
   }
 
@@ -937,6 +1131,13 @@ export class VillagerAISystem {
       else if (v.discipleRole === 'build' && unfinished) buildScore += 44;
     }
 
+    // Emotional Memory inclinations (Devout villagers love praying; Terrified villagers labor obediently)
+    const emoVal = v.emotion || 0;
+    if (emoVal <= -45) {
+      buildScore += 12;
+      woodScore += 10;
+    }
+
     // Subtle per-villager role diversity so the village splits labor naturally
     if (idNum % 3 === 0) farmScore += 8;
     else if (idNum % 3 === 1) woodScore += 6;
@@ -946,28 +1147,29 @@ export class VillagerAISystem {
     let prayScore = 0;
     if (v.hunger < 58 && v.energy > 32) {
       prayScore = 24 + v.faith * 0.22;
+      if (emoVal >= 45) prayScore += 10;
+      if (v.discipleTimer > 0 && v.discipleRole === 'worship') {
+        prayScore += 52;
+      }
       if (gameState.village.food >= 70 && gameState.village.wood >= 30 && !unfinished) {
         prayScore += 18;
       }
-      if (rc.pray - ownPray >= prayCap) {
+      if (rc.pray - ownPray >= prayCap && !(v.discipleTimer > 0 && v.discipleRole === 'worship')) {
         prayScore -= (rc.pray - ownPray - prayCap + 1) * 11;
       }
     }
 
-    // 5. Social score (brief village chats near Market / Plaza / Campfire when fed & rested)
+    // 5. Social score (brief village chats near Market / Plaza / Campfire, or Breeder Disciple pairing)
     let socialScore = 0;
-    if (
-      !isStorm &&
-      v.socialCooldown <= 0 &&
-      v.discipleTimer <= 0 &&
-      v.hunger < 50 &&
-      v.energy > 42 &&
-      rc.social - ownSocial < 4
-    ) {
-      socialScore = 36 + (nightF >= 0.35 ? nightF * 20 : 0);
-      const market = this.world.findBuildingByType('market');
-      if (market && market.built) socialScore += 8;
-      if (gameState.village.food >= 60 && !unfinished) socialScore += 10;
+    if (!isStorm && v.hunger < 54 && v.energy > 36) {
+      if (v.discipleTimer > 0 && v.discipleRole === 'breeder') {
+        socialScore = 70;
+      } else if (v.socialCooldown <= 0 && v.discipleTimer <= 0 && v.hunger < 50 && v.energy > 42 && rc.social - ownSocial < 4) {
+        socialScore = 36 + (nightF >= 0.35 ? nightF * 20 : 0);
+        const market = this.world.findBuildingByType('market');
+        if (market && market.built) socialScore += 8;
+        if (gameState.village.food >= 60 && !unfinished) socialScore += 10;
+      }
     }
 
     // Seasonal Utility tuning (no mass death when granary is empty)
@@ -1595,8 +1797,21 @@ export class VillagerAISystem {
       if (v.actionTimer >= 4.2) {
         v.actionTimer = 0;
         const wonderBonus = v.targetId && v.targetId.startsWith('bld_wonder') ? 1 : 0;
-        const beliefGain = 1 + wonderBonus + Math.round((v.faith / 100) * 2);
-        this.world.spawnSpark(v.x, v.y - 34, wonderBonus ? '#ffe885' : '#80f5ff');
+        const worshipDiscipleMult = v.discipleTimer > 0 && v.discipleRole === 'worship' ? 1.35 : 1.0;
+        const danceInfo = v.inWorshipCircle
+          ? computeWorshipDanceBonus(this._worshipCircleCount)
+          : { active: false, multiplier: 1.0 };
+        const baseGain = 1 + wonderBonus + Math.round((v.faith / 100) * 2);
+        const beliefGain = Math.max(1, Math.round(baseGain * worshipDiscipleMult * danceInfo.multiplier));
+        const sparkCol =
+          (v.emotion || 0) <= -45
+            ? '#ff8a80'
+            : danceInfo.active
+              ? '#ffe885'
+              : wonderBonus
+                ? '#ffe885'
+                : '#80f5ff';
+        this.world.spawnSpark(v.x, v.y - 34, sparkCol);
         this._prayPayload.villager = v;
         this._prayPayload.amount = beliefGain;
         eventBus.emit('villager:pray', this._prayPayload);
@@ -1620,6 +1835,10 @@ export class VillagerAISystem {
       v.needIcon = 'scared';
     } else if (v.state === VILLAGER_STATE.SHELTER && isStorm) {
       v.needIcon = 'shelter';
+    } else if (v.discipleTimer > 0 && v.discipleRole === 'breeder') {
+      v.needIcon = 'breeder';
+    } else if (v.state === VILLAGER_STATE.PRAY && v.inWorshipCircle) {
+      v.needIcon = 'worship_dance';
     } else if (v.state === VILLAGER_STATE.SOCIAL) {
       v.needIcon = 'social';
     } else if (v.hunger >= 60) {
@@ -1715,7 +1934,9 @@ export class VillagerAISystem {
         : 0;
     const prayBob =
       v.state === VILLAGER_STATE.PRAY && v.z === 0
-        ? Math.sin(gameState.time * 4 + v.bobPhase) * 1.5
+        ? v.inWorshipCircle
+          ? -Math.abs(Math.sin(gameState.time * 6.5 + (v.idNum || 0) * 0.4)) * 4.5
+          : Math.sin(gameState.time * 4 + v.bobPhase) * 1.5
         : 0;
     const celebrateBob =
       v.celebrateTimer > 0 && v.z === 0
@@ -1730,7 +1951,26 @@ export class VillagerAISystem {
     ctx.ellipse(v.x + sunDx, v.y + 1, 10 * heightScale, 4.5 * heightScale, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Hover highlight ring
+    // Worship Circle Dance glowing resonance thread from dancer to Shrine/Altar spire
+    if (v.inWorshipCircle && !v.grabbed && v.z === 0 && this._worshipCircleCount >= 2) {
+      const pulse = 0.28 + Math.sin(gameState.time * 6.5 + (v.idNum || 0)) * 0.18;
+      const isEvil = (gameState.belief.alignment || 0) <= -25;
+      ctx.strokeStyle = isEvil
+        ? `rgba(255, 110, 128, ${pulse.toFixed(2)})`
+        : `rgba(255, 232, 130, ${pulse.toFixed(2)})`;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(v.x, v.y - 18);
+      ctx.quadraticCurveTo(
+        (v.x + this._worshipHubX) * 0.5,
+        Math.min(v.y, this._worshipHubY) - 42,
+        this._worshipHubX,
+        this._worshipHubY - 36
+      );
+      ctx.stroke();
+    }
+
+    // Hover highlight ring or Role-tinted Disciple aura ring at feet
     if (isHovered) {
       ctx.strokeStyle = 'rgba(255, 244, 179, 0.9)';
       ctx.lineWidth = 2;
@@ -1738,8 +1978,20 @@ export class VillagerAISystem {
       ctx.ellipse(v.x, v.y + 1, 14, 6.5, 0, 0, Math.PI * 2);
       ctx.stroke();
     } else if (v.discipleTimer > 0) {
-      // Subtle golden Disciple aura ring at feet
-      ctx.strokeStyle = 'rgba(128, 245, 255, 0.55)';
+      ctx.strokeStyle =
+        v.discipleRole === 'breeder'
+          ? 'rgba(255, 128, 171, 0.72)'
+          : v.discipleRole === 'worship'
+            ? 'rgba(128, 245, 255, 0.78)'
+            : v.discipleRole === 'build' || v.discipleRole === 'farm'
+              ? 'rgba(255, 224, 130, 0.68)'
+              : 'rgba(128, 245, 255, 0.55)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(v.x, v.y + 1, 12, 5.5, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (v.inWorshipCircle) {
+      ctx.strokeStyle = 'rgba(255, 232, 130, 0.55)';
       ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.ellipse(v.x, v.y + 1, 12, 5.5, 0, 0, Math.PI * 2);
@@ -1758,7 +2010,8 @@ export class VillagerAISystem {
         v.state === VILLAGER_STATE.GATHER_WOOD ||
         v.state === VILLAGER_STATE.GATHER_STONE ||
         v.state === VILLAGER_STATE.BUILD);
-    const workTilt = isWorking ? Math.sin(v.walkPhase) * 0.11 : 0;
+    const danceSway = v.inWorshipCircle && !v.grabbed && v.z === 0 ? Math.sin(gameState.time * 6.5) * 0.14 : 0;
+    const workTilt = isWorking ? Math.sin(v.walkPhase) * 0.11 : danceSway;
 
     ctx.save();
     ctx.translate(drawX, drawY);
@@ -1840,6 +2093,28 @@ export class VillagerAISystem {
       ctx.fillRect(ix - 4, iy - 2, 8, 4);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(ix - 1, iy - 2, 2, 4);
+    } else if (icon === 'worship_dance') {
+      // Radiant golden/cyan Worship Circle Dance star
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(ix - 1, iy - 5, 2, 10);
+      ctx.fillRect(ix - 5, iy - 1, 10, 2);
+      ctx.fillStyle = '#80f5ff';
+      ctx.fillRect(ix - 3, iy - 3, 2, 2);
+      ctx.fillRect(ix + 1, iy + 1, 2, 2);
+      ctx.fillRect(ix + 1, iy - 3, 2, 2);
+      ctx.fillRect(ix - 3, iy + 1, 2, 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ix - 1, iy - 1, 2, 2);
+    } else if (icon === 'breeder') {
+      // Pink Breeder Disciple heart with golden glint
+      ctx.fillStyle = '#ff80ab';
+      ctx.fillRect(ix - 4, iy - 4, 3, 3);
+      ctx.fillRect(ix + 1, iy - 4, 3, 3);
+      ctx.fillRect(ix - 5, iy - 2, 10, 3);
+      ctx.fillRect(ix - 3, iy + 1, 6, 2);
+      ctx.fillRect(ix - 1, iy + 3, 2, 2);
+      ctx.fillStyle = '#fff59d';
+      ctx.fillRect(ix - 3, iy - 3, 2, 1);
     } else if (icon === 'social') {
       // Warm pink/gold pixel chat heart
       ctx.fillStyle = '#ff80ab';

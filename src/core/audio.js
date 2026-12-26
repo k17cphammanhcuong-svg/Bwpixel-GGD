@@ -75,9 +75,17 @@ export class AudioSystem {
         else if (kind === 'campfire') this.playChime(NOTE.G4, NOTE.D5);
         else if (kind === 'food') this.playChime(NOTE.E5, NOTE.G5);
         else if (kind === 'heal') this.playHeal();
+        else if (kind === 'forest') this.playForest();
       }),
       eventBus.on('CREATURE_FETCH_RETURN', () => this.playChime(NOTE.G5, NOTE.C6)),
       eventBus.on('CREATURE_CONFUSED', () => this.playConfused()),
+      eventBus.on('CREATURE_LEASH_CHANGED', (p) => {
+        if (p && p.mode === 'none') this.playSoftPing(NOTE.D4);
+        else if (p && p.mode === 'aggression') this.playChime(NOTE.D4, NOTE.A4);
+        else this.playChime(NOTE.E5, NOTE.A5);
+      }),
+      eventBus.on('CREATURE_OBSERVED', () => this.playSoftPing(NOTE.G5)),
+      eventBus.on('VILLAGE_WORSHIP_DANCE', () => this.playChime(NOTE.C5, NOTE.E5)),
       eventBus.on('CREATURE_LEARNED', (p) => {
         if (p && p.delta > 0) this.playSoftPing(NOTE.A5);
         else this.playSoftPing(NOTE.D4);

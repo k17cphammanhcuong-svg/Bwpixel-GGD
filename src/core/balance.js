@@ -217,9 +217,377 @@ export function getCreatureActionLabel(action) {
   return ACTION_LABELS_VI[action] || 'Tự do';
 }
 
+export const LEASH_MODES = Object.freeze(['none', 'learning', 'compassion', 'aggression']);
+
+const LEASH_META_MAP = Object.freeze({
+  none: Object.freeze({
+    mode: 'none',
+    label: 'Tháo dây',
+    shortLabel: 'Tự do',
+    color: '#b0bec5',
+    glow: 'rgba(176, 190, 197, 0.35)',
+    learnMult: 1.0,
+    hint: 'Sói tự quyết định theo bản tính',
+  }),
+  learning: Object.freeze({
+    mode: 'learning',
+    label: 'Dây Học Hỏi',
+    shortLabel: 'Học Hỏi',
+    color: '#80f5ff',
+    glow: 'rgba(128, 245, 255, 0.6)',
+    learnMult: 1.4,
+    hint: 'Dẫn Sói quan sát & học nhanh (+40%)',
+  }),
+  compassion: Object.freeze({
+    mode: 'compassion',
+    label: 'Dây Nhân Từ',
+    shortLabel: 'Nhân Từ',
+    color: '#ffe082',
+    glow: 'rgba(255, 224, 130, 0.62)',
+    learnMult: 1.4,
+    hint: 'Hướng Sói giúp làng, xây nhà & bảo vệ dân',
+  }),
+  aggression: Object.freeze({
+    mode: 'aggression',
+    label: 'Dây Hung Dữ',
+    shortLabel: 'Hung Dữ',
+    color: '#ff5252',
+    glow: 'rgba(255, 82, 82, 0.62)',
+    learnMult: 1.4,
+    hint: 'Hướng Sói gầm dọa, gieo sợ hãi & phá phách',
+  }),
+});
+
+export function cycleLeashMode(current) {
+  const idx = LEASH_MODES.indexOf(current);
+  if (idx < 0) return 'learning';
+  return LEASH_MODES[(idx + 1) % LEASH_MODES.length];
+}
+
+export function getLeashMeta(mode) {
+  return LEASH_META_MAP[mode] || LEASH_META_MAP.none;
+}
+
+/**
+ * Computes Worship Circle Dance resonance bonus around Shrine / Altar / Wonder.
+ */
+export function computeWorshipDanceBonus(dancersCount) {
+  const dancers = Math.max(0, Math.floor(dancersCount || 0));
+  const active = dancers >= 2;
+  const multiplier = active ? Number((1 + Math.min(0.6, (dancers - 1) * 0.25)).toFixed(2)) : 1.0;
+  return { active, dancers, multiplier };
+}
+
+/**
+ * Classifies villager internal emotional memory (-100 Terrified .. +100 Devout).
+ */
+export function classifyVillagerEmotion(emotion) {
+  const e = Number.isFinite(emotion) ? emotion : 0;
+  if (e >= 45) {
+    return { key: 'devout', label: 'Kính Ngưỡng', color: '#ffe082', workMult: 1.18, isFearful: false };
+  }
+  if (e >= 12) {
+    return { key: 'happy', label: 'Vui Vẻ', color: '#a5d6a7', workMult: 1.06, isFearful: false };
+  }
+  if (e <= -45) {
+    return { key: 'terrified', label: 'Khiếp Sợ', color: '#ff8a80', workMult: 1.22, isFearful: true };
+  }
+  if (e <= -15) {
+    return { key: 'anxious', label: 'Lo Âu', color: '#ffab91', workMult: 0.95, isFearful: true };
+  }
+  return { key: 'calm', label: 'Bình Thản', color: '#b3e5fc', workMult: 1.0, isFearful: false };
+}
+
+const DISCIPLE_ROLE_LABELS = Object.freeze({
+  build: { label: 'Môn đồ Thợ Xây', color: '#ffe082' },
+  farm: { label: 'Môn đồ Nông Dân', color: '#ffd54f' },
+  wood: { label: 'Môn đồ Tiều Phu', color: '#a5d6a7' },
+  stone: { label: 'Môn đồ Thợ Mỏ', color: '#80f5ff' },
+  breeder: { label: 'Môn đồ Sinh Sản', color: '#ff80ab' },
+  worship: { label: 'Môn đồ Cúng Tế', color: '#80f5ff' },
+});
+
+const VILLAGER_TASK_LABELS = Object.freeze({
+  farm: 'Đang canh tác đồng ruộng',
+  Farm: 'Đang canh tác đồng ruộng',
+  gather_wood: 'Đang đốn gỗ cho làng',
+  GatherWood: 'Đang đốn gỗ cho làng',
+  gather_stone: 'Đang khai thác đá quý',
+  GatherStone: 'Đang khai thác đá quý',
+  build: 'Đang xây dựng công trình',
+  Build: 'Đang xây dựng công trình',
+  eat: 'Đang dùng bữa ở Kho Lương',
+  Eat: 'Đang dùng bữa ở Kho Lương',
+  sleep: 'Đang nghỉ ngơi lấy sức',
+  Sleep: 'Đang nghỉ ngơi lấy sức',
+  pray: 'Đang thành tâm cầu nguyện',
+  Pray: 'Đang thành tâm cầu nguyện',
+  social: 'Đang trò chuyện vui vẻ',
+  Social: 'Đang trò chuyện vui vẻ',
+  shelter: 'Đang trú ẩn tránh bão',
+  Shelter: 'Đang trú ẩn tránh bão',
+  flee: 'Đang hoảng loạn bỏ chạy',
+  Flee: 'Đang hoảng loạn bỏ chạy',
+  grabbed: 'Đang trong Bàn Tay Thần',
+  Grabbed: 'Đang trong Bàn Tay Thần',
+  idle: 'Đang dạo quanh ngôi làng',
+  Idle: 'Đang dạo quanh ngôi làng',
+});
+
+/**
+ * Pure non-RPG contextual hover summary for any Villager.
+ */
+export function getVillagerHoverSummary(villager) {
+  if (!villager) return null;
+  const roleInfo =
+    villager.discipleTimer > 0 && villager.discipleRole && DISCIPLE_ROLE_LABELS[villager.discipleRole]
+      ? DISCIPLE_ROLE_LABELS[villager.discipleRole]
+      : { label: villager.gender === 'female' ? 'Nữ Dân Làng' : 'Nam Dân Làng', color: '#e0f7fa' };
+
+  const emo = classifyVillagerEmotion(villager.emotion);
+  let taskLabel = VILLAGER_TASK_LABELS[villager.state] || 'Đang sinh hoạt trong làng';
+  if ((villager.state === 'pray' || villager.state === 'Pray') && villager.inWorshipCircle) {
+    taskLabel = 'Đang múa vòng tròn cầu nguyện';
+  } else if (
+    villager.discipleRole === 'breeder' &&
+    villager.discipleTimer > 0 &&
+    (villager.state === 'social' || villager.state === 'Social')
+  ) {
+    taskLabel = 'Đang kết đôi lập gia đình';
+  }
+
+  return {
+    title: roleInfo.label,
+    roleLabel: roleInfo.label,
+    emotionLabel: emo.label,
+    emotionColor: emo.color,
+    taskLabel,
+    accentColor: roleInfo.color,
+  };
+}
+
+const GOOD_WOLF_ACTIONS = Object.freeze({
+  help_gather: true,
+  help_build: true,
+  entertain: true,
+});
+
+const BAD_WOLF_ACTIONS = Object.freeze({
+  steal_food: true,
+  scare_villager: true,
+});
+
+/**
+ * Picks the most accurate recent action from the White Wolf's 3-slot sliding memory ring (14s window)
+ * so petting prefers recent good deeds and slapping prefers recent misdeeds.
+ */
+export function selectSlidingMemoryAction(memoryRing, isReward) {
+  if (!Array.isArray(memoryRing) || memoryRing.length === 0) {
+    return { action: null, index: -1 };
+  }
+
+  let bestMatchIdx = -1;
+  let bestMatchTime = -1;
+  let bestAnyIdx = -1;
+  let bestAnyTime = -1;
+
+  for (let i = 0; i < memoryRing.length; i++) {
+    const slot = memoryRing[i];
+    if (!slot || !slot.action || !(slot.timeLeft > 0)) continue;
+    if (slot.timeLeft > bestAnyTime) {
+      bestAnyTime = slot.timeLeft;
+      bestAnyIdx = i;
+    }
+    const matches = isReward ? Boolean(GOOD_WOLF_ACTIONS[slot.action]) : Boolean(BAD_WOLF_ACTIONS[slot.action]);
+    if (matches && slot.timeLeft > bestMatchTime) {
+      bestMatchTime = slot.timeLeft;
+      bestMatchIdx = i;
+    }
+  }
+
+  const chosenIdx = bestMatchIdx >= 0 ? bestMatchIdx : bestAnyIdx;
+  if (chosenIdx < 0) return { action: null, index: -1 };
+  return { action: memoryRing[chosenIdx].action, index: chosenIdx };
+}
+
+/**
+ * Pure Zero-GC BDI (Beliefs – Desires – Intentions) evaluator for the White Wolf.
+ * Writes directly into `out` when supplied so hot update loops allocate zero heap objects.
+ */
+export function evaluateCreatureBDI(params, out = null) {
+  const res = out || {
+    topAction: 'entertain',
+    topDrive: 'habit',
+    scores: {
+      help_gather: 0,
+      help_build: 0,
+      entertain: 0,
+      steal_food: 0,
+      scare_villager: 0,
+    },
+  };
+  const sc = res.scores;
+  const w = params.weights || {};
+  const d = params.desires || {};
+  const leashMode = params.leashMode || 'none';
+  const archetype = params.archetype || 'neutral';
+  const alignment = Number.isFinite(params.alignment) ? params.alignment : 0;
+  const hunger = Math.max(0, Math.min(100, Number.isFinite(d.hunger) ? d.hunger : 25));
+  const fatigue = Math.max(0, Math.min(100, Number.isFinite(d.fatigue) ? d.fatigue : 15));
+  const boredom = Math.max(0, Math.min(100, Number.isFinite(d.boredom) ? d.boredom : 20));
+  const affection = Math.max(0, Math.min(100, Number.isFinite(d.affection) ? d.affection : 60));
+
+  // Base Beliefs (learned habit weights)
+  let sGather = Math.max(4, Number.isFinite(w.help_gather) ? w.help_gather : 35);
+  let sBuild = Math.max(4, Number.isFinite(w.help_build) ? w.help_build : 30);
+  let sEntertain = Math.max(4, Number.isFinite(w.entertain) ? w.entertain : 30);
+  let sSteal = Math.max(4, Number.isFinite(w.steal_food) ? w.steal_food : 20);
+  let sScare = Math.max(4, Number.isFinite(w.scare_villager) ? w.scare_villager : 16);
+
+  // Biological Desires
+  if (hunger >= 55) {
+    const hFactor = (hunger - 55) / 45; // 0..1
+    sSteal += 26 * hFactor;
+    sGather += 10 * hFactor;
+  } else if (hunger <= 20) {
+    sSteal *= 0.65;
+  }
+
+  if (boredom >= 50) {
+    const bFactor = (boredom - 50) / 50;
+    sEntertain += 24 * bFactor;
+    if (archetype === 'tyrant' || leashMode === 'aggression') {
+      sScare += 18 * bFactor;
+    }
+  }
+
+  if (fatigue >= 65) {
+    const fPenalty = 1 - ((fatigue - 65) / 35) * 0.45;
+    sBuild *= fPenalty;
+    sGather *= fPenalty;
+  }
+
+  if (affection >= 70) {
+    sGather += 8;
+    sBuild += 8;
+    sEntertain += 10;
+    sScare *= 0.72;
+  } else if (affection <= 28) {
+    sScare += 14;
+    sSteal += 10;
+    sEntertain *= 0.7;
+  }
+
+  // Alignment & Archetype lean
+  if (alignment >= 25 || archetype === 'guardian') {
+    sGather += 6;
+    sBuild += 8;
+    sScare *= 0.75;
+  } else if (alignment <= -25 || archetype === 'tyrant') {
+    sScare += 12;
+    sSteal += 8;
+  }
+
+  // Divine Leash Mode Influence (B&W 1 & 2 core pillar)
+  if (leashMode === 'compassion') {
+    sGather += 26;
+    sBuild += 28;
+    sEntertain += 22;
+    sSteal = Math.max(2, sSteal - 24);
+    sScare = Math.max(2, sScare - 26);
+  } else if (leashMode === 'aggression') {
+    sScare += 32;
+    sSteal += 22;
+    sGather = Math.max(2, sGather - 20);
+    sBuild = Math.max(2, sBuild - 22);
+    sEntertain = Math.max(2, sEntertain - 18);
+  } else if (leashMode === 'learning') {
+    if (params.hasUnfinished) sBuild += 14;
+    if ((params.villageFood || 0) < 40 || (params.villageWood || 0) < 20) sGather += 14;
+    sEntertain += 8;
+  }
+
+  // World Context Availability
+  if ((params.villageFood || 0) < 35 || (params.villageWood || 0) < 16) {
+    sGather += 14;
+  }
+  if (!params.hasUnfinished) {
+    sBuild = 0;
+  }
+  if (!params.hasVillagers) {
+    sEntertain = 0;
+    sScare = 0;
+  }
+  if ((params.villageFood || 0) <= 6) {
+    sSteal *= 0.22;
+  }
+
+  sc.help_gather = Math.max(0, Math.round(sGather));
+  sc.help_build = Math.max(0, Math.round(sBuild));
+  sc.entertain = Math.max(0, Math.round(sEntertain));
+  sc.steal_food = Math.max(0, Math.round(sSteal));
+  sc.scare_villager = Math.max(0, Math.round(sScare));
+
+  let topAction = 'help_gather';
+  let bestScore = sc.help_gather;
+  if (sc.help_build > bestScore) {
+    bestScore = sc.help_build;
+    topAction = 'help_build';
+  }
+  if (sc.entertain > bestScore) {
+    bestScore = sc.entertain;
+    topAction = 'entertain';
+  }
+  if (sc.steal_food > bestScore) {
+    bestScore = sc.steal_food;
+    topAction = 'steal_food';
+  }
+  if (sc.scare_villager > bestScore) {
+    topAction = 'scare_villager';
+  }
+
+  let topDrive = 'habit';
+  if (leashMode !== 'none') topDrive = 'leash';
+  else if (hunger >= 68) topDrive = 'hunger';
+  else if (fatigue >= 72) topDrive = 'fatigue';
+  else if (boredom >= 65) topDrive = 'boredom';
+
+  res.topAction = topAction;
+  res.topDrive = topDrive;
+  return res;
+}
+
+const CREATURE_INTENTION_LABELS = Object.freeze({
+  wander: 'Tuần tra hòn đảo',
+  help_gather: 'Gom tài nguyên cho làng',
+  help_build: 'Giúp dân xây công trình',
+  entertain: 'Múa vui cho dân làng',
+  steal_food: 'Lẻn tìm đồ ăn ở Kho',
+  scare_villager: 'Gầm dọa gieo nỗi sợ',
+  petted: 'Hưởng thụ vuốt ve',
+  slapped: 'Hoảng sợ vì bị răn đe',
+  stunned: 'Choáng váng vì bị răn đe',
+  eat_food: 'Ăn thức ăn Thần ban',
+  eat_fed: 'Ăn thức ăn Thần ban',
+  cast_miracle: 'Thi triển Phép màu học được',
+  approach_miracle: 'Chạy tới nơi thi triển Phép',
+  mini_miracle: 'Thi triển Phép màu học được',
+  follow_leash: 'Đi theo Dây Xích Thần',
+  rest: 'Nằm nghỉ lấy sức',
+  sleep: 'Đang ngủ lấy lại sức',
+  approach_sleep: 'Tìm chỗ ấm để nghỉ ngơi',
+  hesitate: 'Do dự trước khi nghịch ngợm',
+  beg: 'Đang xin Thần vuốt ve',
+  curious: 'Đang tò mò quan sát học hỏi',
+  afraid: 'Đang hoảng sợ chạy trốn',
+  extinguish: 'Chạy đi dập lửa cứu rừng',
+  fetch_go: 'Đang chạy nhặt đồ chơi',
+  fetch_return: 'Mang đồ chơi về cho Thần',
+});
+
 /**
  * Pure non-RPG living personality summary for the White Wolf hover card.
- * Zero RPG stats/levels: strictly biological maturity, behavioral archetype, mood, and top habit.
+ * Zero RPG stats/levels: strictly biological maturity, behavioral archetype, BDI drives, leash, and memory.
  */
 export function getWolfPersonalitySummary(creature) {
   if (!creature) {
@@ -229,6 +597,11 @@ export function getWolfPersonalitySummary(creature) {
       moodLabel: 'Bình tĩnh',
       topHabitLabel: 'Khám phá',
       accentColor: '#b3e5fc',
+      leashLabel: 'Tự do',
+      leashColor: '#b0bec5',
+      intentionLabel: 'Khám phá đảo',
+      driveSummary: 'No đủ • Sung sức • Hào hứng',
+      lastMemoryLabel: null,
     };
   }
 
@@ -273,12 +646,56 @@ export function getWolfPersonalitySummary(creature) {
     }
   }
 
+  const leashMeta = getLeashMeta(creature.leash ? creature.leash.mode : 'none');
+  const d = creature.desires || {};
+  const hungerText = (d.hunger || 0) >= 65 ? 'Đang đói' : (d.hunger || 0) <= 22 ? 'No bụng' : 'Bình thường';
+  const fatigueVal = typeof d.fatigue === 'number' ? d.fatigue : 100 - (typeof creature.stamina === 'number' ? creature.stamina : 80);
+  const fatigueText = fatigueVal >= 65 ? 'Hơi mệt' : 'Sung sức';
+  const boredomText = (d.boredom || 0) >= 62 ? 'Buồn chán' : moodLabel;
+
+  let lastMemoryLabel = null;
+  if (Array.isArray(creature.memoryRing)) {
+    let freshestTime = 0;
+    let freshestAction = null;
+    for (let i = 0; i < creature.memoryRing.length; i++) {
+      const s = creature.memoryRing[i];
+      if (s && s.action && s.timeLeft > freshestTime) {
+        freshestTime = s.timeLeft;
+        freshestAction = s.action;
+      }
+    }
+    if (freshestAction) {
+      lastMemoryLabel = getCreatureActionLabel(freshestAction);
+    }
+  } else if (creature.lastAction && creature.lastActionTimer > 0) {
+    lastMemoryLabel = getCreatureActionLabel(creature.lastAction);
+  }
+
+  const phaseKey = creature.phase || creature.state;
+  let intentionLabel = 'Tuần tra hòn đảo';
+  if (
+    (phaseKey === 'approach' || phaseKey === 'carry' || phaseKey === 'perform') &&
+    creature.currentAction &&
+    CREATURE_INTENTION_LABELS[creature.currentAction]
+  ) {
+    intentionLabel = CREATURE_INTENTION_LABELS[creature.currentAction];
+  } else if (phaseKey && CREATURE_INTENTION_LABELS[phaseKey]) {
+    intentionLabel = CREATURE_INTENTION_LABELS[phaseKey];
+  } else if (creature.currentAction && CREATURE_INTENTION_LABELS[creature.currentAction]) {
+    intentionLabel = CREATURE_INTENTION_LABELS[creature.currentAction];
+  }
+
   return {
     stageLabel,
     archetypeLabel,
     moodLabel,
     topHabitLabel: getCreatureActionLabel(topKey),
     accentColor,
+    leashLabel: leashMeta.shortLabel,
+    leashColor: leashMeta.color,
+    intentionLabel,
+    driveSummary: `${hungerText} • ${fatigueText} • ${boredomText}`,
+    lastMemoryLabel,
   };
 }
 
@@ -410,7 +827,41 @@ export function computeDropPreviewAction(params, out = null) {
       }
     }
 
-    // 3. Nearest mature tree or stone ore -> Disciple Lumberjack / Miner
+    // 3. Built Shrine / Altar -> Disciple Worshipper (Worship Circle Dance!)
+    if (Array.isArray(buildings)) {
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (b.built && (b.type === 'shrine' || b.type === 'altar') && Math.hypot(x - b.x, y - b.y) <= 98) {
+          res.active = true;
+          res.kind = 'disciple_worship';
+          res.label = 'Cúng tế';
+          res.color = '#80f5ff';
+          res.targetX = b.x;
+          res.targetY = b.y;
+          res.radius = (b.radius || 38) * 1.45;
+          return res;
+        }
+      }
+    }
+
+    // 4. Built House -> Disciple Breeder (B&W family growth!)
+    if (Array.isArray(buildings)) {
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (b.built && b.type === 'house' && Math.hypot(x - b.x, y - b.y) <= 92) {
+          res.active = true;
+          res.kind = 'disciple_breeder';
+          res.label = 'Sinh sản';
+          res.color = '#ff80ab';
+          res.targetX = b.x;
+          res.targetY = b.y;
+          res.radius = (b.radius || 34) * 1.3;
+          return res;
+        }
+      }
+    }
+
+    // 5. Nearest mature tree or stone ore -> Disciple Lumberjack / Miner
     if (Array.isArray(resources)) {
       let best = null;
       let bestD = 92;

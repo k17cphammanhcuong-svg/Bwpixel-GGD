@@ -304,6 +304,10 @@ export class InputController {
       if (!e.repeat) eventBus.emit('input:focusWolf');
       return;
     }
+    if (e.code === 'KeyL') {
+      if (!e.repeat) eventBus.emit('input:cycleLeash');
+      return;
+    }
 
     if (e.code === 'Space') {
       this._spaceDown = true;

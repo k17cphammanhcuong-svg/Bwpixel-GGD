@@ -5,6 +5,8 @@ import {
   getWorldBannerInfo,
   getBuildingHoverSummary,
   getVillageMilestoneSummary,
+  getVillagerHoverSummary,
+  getLeashMeta,
 } from '../core/balance.js';
 
 /**
@@ -63,6 +65,7 @@ export class HudUI {
     this._helpRect = { x: 14, y: 52, w: 26, h: 26 };
     this._muteRect = { x: 46, y: 52, w: 26, h: 26 };
     this._pauseRect = { x: 78, y: 52, w: 26, h: 26 };
+    this._leashRect = { x: 110, y: 52, w: 26, h: 26 };
     this._resetRect = { x: 14, y: 178, w: 68, h: 20 };
     this._resumeBtnRect = { x: 0, y: 0, w: 0, h: 0 };
     this._saveBtnRect = { x: 0, y: 0, w: 0, h: 0 };
@@ -225,6 +228,11 @@ export class HudUI {
       return true;
     }
 
+    if (this._hitTest(this._leashRect, sx, sy)) {
+      eventBus.emit('input:cycleLeash');
+      return true;
+    }
+
     if (this._showGuide && this._hitTest(this._resetRect, sx, sy)) {
       try {
         if (typeof localStorage !== 'undefined') {
@@ -375,19 +383,22 @@ export class HudUI {
       '#ffffff'
     );
 
-    // --- 1b. Tiny '?' Gesture Guide, Mute, and Pause icons below Mana bar ---
+    // --- 1b. Tiny '?' Gesture Guide, Mute, Pause, and Divine Leash icons below Mana bar ---
     this._helpRect.x = padX;
     this._helpRect.y = padY + panelH + 6;
     this._muteRect.x = padX + 32;
     this._muteRect.y = padY + panelH + 6;
     this._pauseRect.x = padX + 64;
     this._pauseRect.y = padY + panelH + 6;
+    this._leashRect.x = padX + 96;
+    this._leashRect.y = padY + panelH + 6;
 
     this._renderTinyIconBtn(ctx, this._helpRect, this._showGuide, '?');
     if (this.audio) {
       this._renderMuteBtn(ctx, this._muteRect, this.audio.muted);
     }
     this._renderPauseBtn(ctx, this._pauseRect, gameState.paused);
+    this._renderLeashBtn(ctx, this._leashRect);
 
     if (this._showGuide) {
       this._renderGestureGuideCard(ctx, padX, this._helpRect.y + this._helpRect.h + 6);
@@ -491,7 +502,7 @@ export class HudUI {
       this._renderTutorialToast(ctx, width, toastY);
     }
 
-    // --- 5b. Contextual Non-RPG White Wolf OR Building Hover Card ---
+    // --- 5b. Contextual Non-RPG White Wolf, Villager, OR Building Hover Card ---
     if (
       !gameState.paused &&
       gameState.godHand.state !== HAND_STATE.GRAB &&
@@ -499,6 +510,14 @@ export class HudUI {
     ) {
       if (gameState.creature && gameState.godHand.hoveredType === 'creature') {
         this._renderWolfHoverCard(ctx, width, gameState.viewport.height, gameState.creature);
+      } else if (gameState.godHand.hoveredType === 'villager' && gameState.godHand.hoveredId) {
+        const vils = gameState.village.villagers;
+        for (let i = 0; i < vils.length; i++) {
+          if (vils[i].id === gameState.godHand.hoveredId) {
+            this._renderVillagerHoverCard(ctx, width, gameState.viewport.height, vils[i]);
+            break;
+          }
+        }
       } else if (gameState.godHand.hoveredType === 'building' && gameState.godHand.hoveredId) {
         const blds = gameState.world.buildings;
         for (let i = 0; i < blds.length; i++) {
@@ -541,35 +560,72 @@ export class HudUI {
 
   _renderWolfHoverCard(ctx, viewW, viewH, creature) {
     const info = getWolfPersonalitySummary(creature);
-    const w = Math.min(258, viewW - 28);
-    const h = 62;
+    const headerLeft = `${info.stageLabel} • ${info.archetypeLabel}`;
+    const leashTag = `[${info.leashLabel}]`;
+    const line2 = `${info.intentionLabel} • ${info.driveSummary}`;
+    const line3 = info.lastMemoryLabel
+      ? `Nhớ: ${info.lastMemoryLabel} • Xoa/Tát dạy`
+      : '[L] Dây xích • Xoa đầu / Tát răn đe';
+
+    ctx.font = 'bold 11px monospace';
+    const w1 = (ctx.measureText ? ctx.measureText(headerLeft).width : headerLeft.length * 6.6)
+      + (ctx.measureText ? ctx.measureText(leashTag).width : leashTag.length * 6.6)
+      + 18;
+    ctx.font = '10px monospace';
+    const w2 = ctx.measureText ? ctx.measureText(line2).width : line2.length * 6;
+    ctx.font = '9px monospace';
+    const w3 = ctx.measureText ? ctx.measureText(line3).width : line3.length * 5.6;
+
+    const w = Math.min(viewW - 28, Math.max(268, Math.round(Math.max(w1, w2, w3) + 22)));
+    const h = 66;
     const x = viewW < 600 ? Math.round((viewW - w) * 0.5) : 14;
     const y = viewW < 600 ? viewH - h - 46 : viewH - h - 14;
 
-    this._drawBevelPanel(ctx, x, y, w, h, info.accentColor, 'rgba(13, 27, 42, 0.9)', true);
+    this._drawBevelPanel(ctx, x, y, w, h, info.accentColor, 'rgba(13, 27, 42, 0.92)', true);
 
-    ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold 11px monospace';
-    this._drawShadowText(
-      ctx,
-      `${info.stageLabel} • ${info.archetypeLabel}`,
-      x + 10,
-      y + 16,
-      info.accentColor
-    );
+    ctx.textAlign = 'left';
+    this._drawShadowText(ctx, headerLeft, x + 10, y + 15, info.accentColor);
+    ctx.textAlign = 'right';
+    this._drawShadowText(ctx, leashTag, x + w - 10, y + 15, info.leashColor);
 
+    ctx.textAlign = 'left';
     ctx.font = '10px monospace';
-    this._drawShadowText(
-      ctx,
-      `Tâm trạng: ${info.moodLabel} • ${info.topHabitLabel}`,
-      x + 10,
-      y + 34,
-      '#fff8e1'
-    );
+    this._drawShadowText(ctx, line2, x + 10, y + 35, '#fff8e1');
 
     ctx.font = '9px monospace';
-    this._drawShadowText(ctx, 'Giữ chuột xoa đầu • Quẹt nhanh để tát', x + 10, y + 50, '#90a4ae');
+    this._drawShadowText(ctx, line3, x + 10, y + 53, '#b0bec5');
+  }
+
+  _renderVillagerHoverCard(ctx, viewW, viewH, villager) {
+    const info = getVillagerHoverSummary(villager);
+    if (!info) return;
+
+    ctx.font = 'bold 11px monospace';
+    const titleW = (ctx.measureText ? ctx.measureText(info.roleLabel).width : info.roleLabel.length * 6.6)
+      + (ctx.measureText ? ctx.measureText(info.emotionLabel).width : info.emotionLabel.length * 6.6)
+      + 22;
+    ctx.font = '10px monospace';
+    const taskW = ctx.measureText ? ctx.measureText(info.taskLabel).width : info.taskLabel.length * 6;
+
+    const w = Math.min(viewW - 28, Math.max(216, Math.round(Math.max(titleW, taskW) + 24)));
+    const h = 48;
+    const x = viewW < 600 ? Math.round((viewW - w) * 0.5) : 14;
+    const y = viewW < 600 ? viewH - h - 46 : viewH - h - 14;
+
+    this._drawBevelPanel(ctx, x, y, w, h, info.accentColor, 'rgba(13, 27, 42, 0.92)', true);
+
+    ctx.textBaseline = 'middle';
+    ctx.font = 'bold 11px monospace';
+    ctx.textAlign = 'left';
+    this._drawShadowText(ctx, info.roleLabel, x + 10, y + 15, info.accentColor);
+    ctx.textAlign = 'right';
+    this._drawShadowText(ctx, info.emotionLabel, x + w - 10, y + 15, info.emotionColor);
+
+    ctx.textAlign = 'left';
+    ctx.font = '10px monospace';
+    this._drawShadowText(ctx, info.taskLabel, x + 10, y + 34, '#fff8e1');
   }
 
   _renderBuildingHoverCard(ctx, viewW, viewH, building) {
@@ -678,6 +734,62 @@ export class HudUI {
     } else {
       ctx.fillRect(cx - 4, cy - 5, 3, 10);
       ctx.fillRect(cx + 1, cy - 5, 3, 10);
+    }
+  }
+
+  _renderLeashBtn(ctx, rect) {
+    const mode = (gameState.creature && gameState.creature.leash && gameState.creature.leash.mode) || 'none';
+    const active = mode !== 'none';
+    const meta = getLeashMeta(mode);
+    const iconW = 26;
+    const iconH = 26;
+
+    this._drawBevelPanel(
+      ctx,
+      rect.x,
+      rect.y,
+      iconW,
+      iconH,
+      active ? meta.color : 'rgba(180, 210, 230, 0.55)',
+      active ? 'rgba(20, 42, 58, 0.92)' : 'rgba(13, 27, 42, 0.8)',
+      false
+    );
+
+    // Crisp pixel collar loop + diagonal chain links
+    const ox = rect.x + 6;
+    const oy = rect.y + 6;
+    const col = active ? meta.color : '#cfd8dc';
+    ctx.fillStyle = col;
+    // Collar ring (bottom-left)
+    ctx.fillRect(ox + 1, oy + 7, 5, 2);
+    ctx.fillRect(ox, oy + 9, 2, 4);
+    ctx.fillRect(ox + 5, oy + 9, 2, 4);
+    ctx.fillRect(ox + 1, oy + 12, 5, 2);
+    // Diagonal chain links leading up-right
+    ctx.fillRect(ox + 6, oy + 6, 3, 2);
+    ctx.fillRect(ox + 8, oy + 4, 3, 2);
+    ctx.fillRect(ox + 10, oy + 1, 3, 3);
+    if (active) {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ox + 11, oy + 2, 1, 1);
+    }
+
+    // Compact active role tag beside the Leash icon (hides when unleashed)
+    if (active) {
+      ctx.font = 'bold 10px monospace';
+      const label = meta.shortLabel;
+      const tw = ctx.measureText ? ctx.measureText(label).width : label.length * 6;
+      const tagW = Math.min(64, Math.max(38, Math.round(tw + 14)));
+      const tagX = rect.x + iconW + 4;
+      const tagY = rect.y + 2;
+      const tagH = 22;
+      this._drawBevelPanel(ctx, tagX, tagY, tagW, tagH, meta.color, 'rgba(13, 27, 42, 0.9)', false);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      this._drawShadowText(ctx, label, tagX + tagW * 0.5, tagY + tagH * 0.5 + 1, meta.color);
+      rect.w = iconW + 4 + tagW;
+    } else {
+      rect.w = iconW;
     }
   }
 
@@ -860,7 +972,7 @@ export class HudUI {
     ctx.font = '10px monospace';
     this._drawShadowText(
       ctx,
-      '[1] Đền Thờ  [2] Sói Trắng  [H] Phép  [M] Âm',
+      '[1] Đền  [2] Sói  [L] Xích  [H] Phép  [M] Âm',
       x + w * 0.5,
       y + 214,
       '#90a4ae'

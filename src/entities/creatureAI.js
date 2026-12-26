@@ -1,6 +1,13 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState, WORLD_WIDTH, WORLD_HEIGHT, BALANCE_CONFIG } from '../core/gameState.js';
-import { getCreatureActionLabel, computeLandmarkBonuses } from '../core/balance.js';
+import {
+  getCreatureActionLabel,
+  computeLandmarkBonuses,
+  cycleLeashMode,
+  getLeashMeta,
+  selectSlidingMemoryAction,
+  evaluateCreatureBDI,
+} from '../core/balance.js';
 
 /**
  * Creature AI System — White Wolf (Milestone 8 — v0.8 Visual & AI).
@@ -54,7 +61,7 @@ const CUB_WONDER_COLS = [0, 1, 3]; // Skips abrupt sitting frame col 2
 const WALK_SPEED = 66;
 const MIN_WEIGHT = 5;
 const MAX_WEIGHT = 100;
-const MEMORY_WINDOW = 10.0;
+const MEMORY_WINDOW = 14.0;
 const BASE_REWARD = 18;
 const BASE_PUNISH = -22;
 const MIN_GROWTH = 0.68;
@@ -98,6 +105,31 @@ export class CreatureAISystem {
     this._miniMiraclePayload = { type: 'rain', outcome: 'rain', x: 0, y: 0, archetype: CREATURE_ARCHETYPE.NEUTRAL, growth: 1 };
     this._miraclePlan = { type: null, x: 0, y: 0 };
     this._steerPt = { x: 0, y: 0 };
+    this._bdiOut = {
+      topAction: CREATURE_ACTION.ENTERTAIN,
+      topDrive: 'habit',
+      scores: {
+        help_gather: 0,
+        help_build: 0,
+        entertain: 0,
+        steal_food: 0,
+        scare_villager: 0,
+      },
+    };
+    this._bdiParams = {
+      weights: null,
+      desires: null,
+      leashMode: 'none',
+      archetype: CREATURE_ARCHETYPE.NEUTRAL,
+      alignment: 0,
+      villageFood: 50,
+      villageWood: 25,
+      hasUnfinished: false,
+      hasVillagers: true,
+      seasonName: 'spring',
+    };
+    this._leashPayload = { mode: 'none', prev: 'none', label: '', color: '#b0bec5', x: 0, y: 0 };
+    this._observePayload = { kind: '', x: 0, y: 0 };
 
     this._onPetted = this._onPetted.bind(this);
     this._onSlapped = this._onSlapped.bind(this);
@@ -108,6 +140,9 @@ export class CreatureAISystem {
     this._onSeasonChanged = this._onSeasonChanged.bind(this);
     this._onDiscipleAssigned = this._onDiscipleAssigned.bind(this);
     this._onCallWolf = this._onCallWolf.bind(this);
+    this._onCycleLeash = this._onCycleLeash.bind(this);
+    this._onLeashLead = this._onLeashLead.bind(this);
+    this._onOffering = this._onOffering.bind(this);
   }
 
   setMiracleSystem(miracleSystem) {
@@ -156,7 +191,7 @@ export class CreatureAISystem {
   _loadMeta() {
     let growth = INITIAL_GROWTH;
     let mood = INITIAL_MOOD;
-    const miracleAffinity = { rain: 0, fire: 0, food: 0, heal: 0 };
+    const miracleAffinity = { rain: 0, fire: 0, food: 0, heal: 0, forest: 0 };
     try {
       if (typeof localStorage === 'undefined') return { growth, mood, miracleAffinity };
       const raw = localStorage.getItem(META_STORAGE_KEY);
@@ -182,6 +217,9 @@ export class CreatureAISystem {
         if (typeof aff.heal === 'number' && Number.isFinite(aff.heal)) {
           miracleAffinity.heal = Math.max(0, Math.min(100, Math.round(aff.heal)));
         }
+        if (typeof aff.forest === 'number' && Number.isFinite(aff.forest)) {
+          miracleAffinity.forest = Math.max(0, Math.min(100, Math.round(aff.forest)));
+        }
       }
     } catch {
       // Ignore
@@ -195,7 +233,7 @@ export class CreatureAISystem {
       const safeGrowth = Math.max(MIN_GROWTH, Math.min(MAX_GROWTH, growth));
       const safeMood = Math.max(0, Math.min(1, mood));
       const c = gameState.creature;
-      const aff = miracleAffinity || (c && c.miracleAffinity) || { rain: 0, fire: 0, food: 0, heal: 0 };
+      const aff = miracleAffinity || (c && c.miracleAffinity) || { rain: 0, fire: 0, food: 0, heal: 0, forest: 0 };
       localStorage.setItem(
         META_STORAGE_KEY,
         JSON.stringify({
@@ -206,6 +244,7 @@ export class CreatureAISystem {
             fire: Math.round(aff.fire || 0),
             food: Math.round(aff.food || 0),
             heal: Math.round(aff.heal || 0),
+            forest: Math.round(aff.forest || 0),
           },
         })
       );
@@ -352,10 +391,37 @@ export class CreatureAISystem {
       actionDone: false,
       happyTimer: 0,
       stunTimer: 0,
-      feedbackType: null, // 'pet' | 'slap' | 'curious' | 'afraid' | 'confused' | 'extinguish' | 'hesitate' | 'beg' | 'fetch' | 'mini_miracle' | null
+      feedbackType: null,
       feedbackTimer: 0,
-      learnSign: null, // '+' | '-' | null
+      learnSign: null,
       learnSignTimer: 0,
+      // BDI Cognitive Engine & 3-Mode Divine Leash (Black & White 1 & 2 inspired)
+      desires: {
+        hunger: 26,
+        fatigue: 15,
+        boredom: 18,
+        affection: 62,
+      },
+      leash: {
+        mode: 'none', // 'none' | 'learning' | 'compassion' | 'aggression'
+        targetX: cx + 76,
+        targetY: cy - 58,
+        hasTarget: false,
+        tension: 0,
+        leadTimer: 0,
+      },
+      memoryRing: [
+        { action: null, timeLeft: 0 },
+        { action: null, timeLeft: 0 },
+        { action: null, timeLeft: 0 },
+      ],
+      thought: {
+        active: false,
+        text: '',
+        accent: '#ffe082',
+        timer: 0,
+      },
+      bdiTopDrive: 'habit',
     };
 
     this._syncSizeFromGrowth(gameState.creature);
@@ -368,10 +434,13 @@ export class CreatureAISystem {
       eventBus.on('MIRACLE_CAST', this._onMiracleCast),
       eventBus.on('world:resourceLanded', this._onResourceLanded),
       eventBus.on('village:resourceDelivered', this._onResourceDelivered),
+      eventBus.on('village:offering', this._onOffering),
       eventBus.on('godhand:throw', this._onGodHandThrow),
       eventBus.on('SEASON_CHANGED', this._onSeasonChanged),
       eventBus.on('villager:discipleAssigned', this._onDiscipleAssigned),
       eventBus.on('GODHAND_CALL_WOLF', this._onCallWolf),
+      eventBus.on('input:cycleLeash', this._onCycleLeash),
+      eventBus.on('GODHAND_LEASH_LEAD', this._onLeashLead),
     ];
   }
 
@@ -488,11 +557,17 @@ export class CreatureAISystem {
         c.feedbackTimer = 1.8;
         c.scaleX = 1.16;
         c.scaleY = 0.88;
+        if (c.desires) {
+          c.desires.hunger = Math.max(0, c.desires.hunger - 58);
+          c.desires.affection = Math.min(100, c.desires.affection + 16);
+          c.desires.boredom = Math.max(0, c.desires.boredom - 18);
+        }
 
         this._addGrowth(c, 0.085);
         this._shiftMood(c, wasStealHesitate ? 0.24 : wasBegging ? 0.25 : 0.2, true);
         this._observeWeightNudge(c, CREATURE_ACTION.STEAL_FOOD, wasStealHesitate ? -12 : -6);
         this._shiftWolfTrust(wasStealHesitate ? 5 : 2);
+        this._setThought(c, wasStealHesitate ? 'Con sẽ không ăn vụng nữa!' : 'Ngon tuyệt, cảm ơn Thần!', '#ff80ab', 2.8);
 
         this.world.spawnHeart(c.x, c.y - c.renderH);
         this.world.spawnSpark(c.x + 12, c.y - c.renderH + 8, '#ffe885');
@@ -562,6 +637,165 @@ export class CreatureAISystem {
     }
   }
 
+  _setThought(c, text, accent = '#ffe082', duration = 2.8) {
+    if (!c || !c.thought || !text) return;
+    c.thought.active = true;
+    c.thought.text = text;
+    c.thought.accent = accent;
+    c.thought.timer = duration;
+  }
+
+  _pushMemory(c, action) {
+    if (!c || !action) return;
+    c.lastAction = action;
+    c.lastActionTimer = MEMORY_WINDOW;
+    if (!Array.isArray(c.memoryRing)) return;
+    // Refresh existing slot or overwrite oldest/empty slot (Zero-GC)
+    let replaceIdx = 0;
+    let lowestTime = Infinity;
+    for (let i = 0; i < c.memoryRing.length; i++) {
+      const slot = c.memoryRing[i];
+      if (slot.action === action) {
+        slot.timeLeft = MEMORY_WINDOW;
+        return;
+      }
+      if (slot.timeLeft < lowestTime) {
+        lowestTime = slot.timeLeft;
+        replaceIdx = i;
+      }
+    }
+    c.memoryRing[replaceIdx].action = action;
+    c.memoryRing[replaceIdx].timeLeft = MEMORY_WINDOW;
+  }
+
+  _emitObserved(c, kind, thoughtText, accent = '#80f5ff') {
+    this._setThought(c, thoughtText, accent, 2.9);
+    this._observePayload.kind = kind;
+    this._observePayload.x = c.x;
+    this._observePayload.y = c.y;
+    eventBus.emit('CREATURE_OBSERVED', this._observePayload);
+  }
+
+  _onCycleLeash() {
+    const c = gameState.creature;
+    if (!c || !c.leash) return;
+    const prev = c.leash.mode || 'none';
+    const next = cycleLeashMode(prev);
+    const meta = getLeashMeta(next);
+    c.leash.mode = next;
+    c.leash.hasTarget = false;
+    c.leash.tension = 0;
+    c.leash.leadTimer = 0;
+
+    if (c.phase === 'follow_leash' && next === 'none') {
+      this._enterWander(c);
+    }
+
+    const thoughtText =
+      next === 'learning'
+        ? 'Dây Học Hỏi: Con đang chú ý!'
+        : next === 'compassion'
+          ? 'Dây Nhân Từ: Sẽ giúp làng!'
+          : next === 'aggression'
+            ? 'Dây Hung Dữ: Gừừ... sẵn sàng!'
+            : 'Đã tháo dây tự do!';
+    this._setThought(c, thoughtText, meta.color, 2.9);
+    c.scaleX = 1.1;
+    c.scaleY = 0.92;
+    this.world.spawnSpark(c.x, c.y - c.renderH * 0.75, meta.color);
+    this.world.spawnSpark(c.x + 8, c.y - c.renderH * 0.65, '#ffffff');
+
+    this._leashPayload.mode = next;
+    this._leashPayload.prev = prev;
+    this._leashPayload.label = meta.label;
+    this._leashPayload.color = meta.color;
+    this._leashPayload.x = c.x;
+    this._leashPayload.y = c.y;
+    eventBus.emit('CREATURE_LEASH_CHANGED', this._leashPayload);
+  }
+
+  /**
+   * Directing a Leashed White Wolf to a world location or contextual target (B&W 1 & 2 Leash Leading).
+   */
+  _onLeashLead(payload) {
+    const c = gameState.creature;
+    if (!c || !c.leash || c.leash.mode === 'none' || !payload) return;
+    if (c.phase === 'stunned' || c.phase === 'afraid') return;
+
+    const meta = getLeashMeta(c.leash.mode);
+    c.leash.targetX = payload.x;
+    c.leash.targetY = payload.y;
+    c.leash.hasTarget = true;
+    c.leash.leadTimer = 9.0;
+    c.lonelyTimer = 0;
+    if (c.desires) c.desires.boredom = Math.max(0, c.desires.boredom - 14);
+
+    // Check contextual target near the lead point for instant intelligent action!
+    const buildings = gameState.world.buildings;
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (!b.built && Math.hypot(payload.x - b.x, payload.y - b.y) <= 88 && c.leash.mode !== 'aggression') {
+        c.currentAction = CREATURE_ACTION.HELP_BUILD;
+        this._pushMemory(c, CREATURE_ACTION.HELP_BUILD);
+        c.phase = 'approach';
+        c.targetId = b.id;
+        c.targetX = b.x + (c.x < b.x ? -38 : 38);
+        c.targetY = b.y + 16;
+        c.actionDone = false;
+        c.stateTimer = 9.0;
+        this._setThought(c, 'Đi giúp dân xây nhà!', meta.color, 2.8);
+        return;
+      }
+    }
+
+    const villagers = gameState.village.villagers;
+    for (let i = 0; i < villagers.length; i++) {
+      const v = villagers[i];
+      if (!v.grabbed && Math.hypot(payload.x - v.x, payload.y - v.y) <= 72) {
+        const act =
+          c.leash.mode === 'aggression' ? CREATURE_ACTION.SCARE_VILLAGER : CREATURE_ACTION.ENTERTAIN;
+        c.currentAction = act;
+        this._pushMemory(c, act);
+        c.phase = 'approach';
+        c.targetId = v.id;
+        c.targetX = v.x + (c.x < v.x ? -32 : 32);
+        c.targetY = v.y + 6;
+        c.actionDone = false;
+        c.stateTimer = 7.5;
+        this._setThought(
+          c,
+          act === CREATURE_ACTION.SCARE_VILLAGER ? 'Gừừ... hù dọa dân làng!' : 'Chạy ra mua vui cho dân!',
+          meta.color,
+          2.8
+        );
+        return;
+      }
+    }
+
+    c.phase = 'follow_leash';
+    c.currentAction = null;
+    c.carryingKind = null;
+    c.fetchResId = null;
+    c.targetX = payload.x;
+    c.targetY = payload.y;
+    c.stateTimer = 8.5;
+    this._setThought(c, 'Đi theo Dây Xích!', meta.color, 2.4);
+  }
+
+  /**
+   * Observational Learning: watching the player offer Tribute at the Shrine/Altar.
+   */
+  _onOffering(payload) {
+    const c = gameState.creature;
+    if (!c || !payload || c.phase === 'stunned' || c.phase === 'sleep') return;
+    if (Math.hypot(c.x - payload.x, c.y - payload.y) <= 340) {
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 3);
+      this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 2);
+      if (c.desires) c.desires.affection = Math.min(100, c.desires.affection + 5);
+      this._emitObserved(c, 'offering', 'Đang học Hiến Tế!', '#e1bee7');
+    }
+  }
+
   /**
    * Imitation Learning: when the player assigns a Disciple nearby, the Wolf curiously
    * trots over to observe and nudges the matching helpful weight.
@@ -585,14 +819,24 @@ export class CreatureAISystem {
     }
 
     const v = payload.villager;
-    if (Math.hypot(c.x - v.x, c.y - v.y) > 340) return;
+    if (Math.hypot(c.x - v.x, c.y - v.y) > 360) return;
 
+    let thought = 'Đang quan sát học hỏi!';
     if (payload.role === 'build') {
-      this._observeWeightNudge(c, CREATURE_ACTION.HELP_BUILD, 2);
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_BUILD, 3);
+      thought = 'Ồ, dân đang xây nhà!';
     } else if (payload.role === 'wood' || payload.role === 'stone') {
-      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 2);
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 3);
+      thought = 'Đang học cách gom tài nguyên!';
     } else if (payload.role === 'farm') {
-      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 1);
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 2);
+      thought = 'Ồ, dân đang làm ruộng!';
+    } else if (payload.role === 'worship') {
+      this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 2);
+      thought = 'Dân đang múa cầu nguyện!';
+    } else if (payload.role === 'breeder') {
+      this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 2);
+      thought = 'Ngôi làng thật ấm áp!';
     } else {
       return;
     }
@@ -606,6 +850,7 @@ export class CreatureAISystem {
     c.stateTimer = 2.4;
     c.feedbackType = 'curious';
     c.feedbackTimer = 2.0;
+    this._emitObserved(c, `disciple_${payload.role}`, thought, '#80f5ff');
     this.world.spawnSpark(c.x, c.y - c.renderH, '#80f5ff');
   }
 
@@ -630,6 +875,7 @@ export class CreatureAISystem {
     c.stateTimer = 4.5;
     c.feedbackType = 'curious';
     c.feedbackTimer = 2.0;
+    this._setThought(c, 'Thần gọi, con tới ngay!', '#ffe885', 2.4);
     this.world.spawnSpark(c.x, c.y - c.renderH, '#ffe885');
   }
 
@@ -640,10 +886,14 @@ export class CreatureAISystem {
     const dx = c.x - payload.x;
     const dy = c.y - payload.y;
     const dist = Math.hypot(dx, dy);
+    const leashBoost = c.leash && c.leash.mode === 'learning' ? 1.4 : 1.0;
 
-    // Build persisted mini-miracle affinity when watching the player cast nearby
-    if (dist <= 360 && c.miracleAffinity && c.miracleAffinity[payload.type] !== undefined) {
-      c.miracleAffinity[payload.type] = Math.min(100, c.miracleAffinity[payload.type] + 14);
+    // Build persisted mini-miracle affinity when watching the player cast nearby (all 5 miracles incl. Forest!)
+    if (dist <= 380 && c.miracleAffinity && c.miracleAffinity[payload.type] !== undefined) {
+      c.miracleAffinity[payload.type] = Math.min(
+        100,
+        Math.round(c.miracleAffinity[payload.type] + 14 * leashBoost)
+      );
       this._saveMeta(c.growth, c.mood, c.miracleAffinity);
     }
 
@@ -662,14 +912,30 @@ export class CreatureAISystem {
       c.feedbackTimer = 2.2;
       c.scaleX = 0.88;
       c.scaleY = 1.14;
+      this._setThought(c, 'Nóng quá! Lửa đáng sợ!', '#ff8a80', 2.6);
       this._observeWeightNudge(c, CREATURE_ACTION.SCARE_VILLAGER, 4);
-    } else if (payload.type === 'heal' && dist <= 320) {
+    } else if (payload.type === 'heal' && dist <= 340) {
       c.happyTimer = 1.6;
       c.feedbackType = 'pet';
       c.feedbackTimer = 1.8;
       this.world.spawnSpark(c.x, c.y - c.renderH, '#69f0ae');
+      this._emitObserved(c, 'miracle_heal', 'Đang học phép Hồi Phục!', '#69f0ae');
       this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 3);
-    } else if ((payload.type === 'rain' || payload.type === 'food') && dist <= 320) {
+    } else if (payload.type === 'forest' && dist <= 360) {
+      c.phase = 'curious';
+      c.currentAction = null;
+      c.actionDone = false;
+      c.carryingKind = null;
+      c.fetchResId = null;
+      c.targetX = payload.x + (c.x < payload.x ? -46 : 46);
+      c.targetY = payload.y + 12;
+      c.stateTimer = 2.8;
+      c.feedbackType = 'curious';
+      c.feedbackTimer = 2.5;
+      this.world.spawnSpark(c.x, c.y - c.renderH, '#76ff03');
+      this._emitObserved(c, 'miracle_forest', 'Đang học phép Rừng Cây!', '#b9f6ca');
+      this._observeWeightNudge(c, CREATURE_ACTION.HELP_GATHER, 3);
+    } else if ((payload.type === 'rain' || payload.type === 'food') && dist <= 340) {
       c.phase = 'curious';
       c.currentAction = null;
       c.actionDone = false;
@@ -680,7 +946,13 @@ export class CreatureAISystem {
       c.stateTimer = 2.6;
       c.feedbackType = 'curious';
       c.feedbackTimer = 2.4;
-      this.world.spawnSpark(c.x, c.y - c.renderH, '#80f5ff');
+      this.world.spawnSpark(c.x, c.y - c.renderH, payload.type === 'food' ? '#ffd54f' : '#80f5ff');
+      this._emitObserved(
+        c,
+        `miracle_${payload.type}`,
+        payload.type === 'food' ? 'Đang học phép Lương Thực!' : 'Đang học phép Mưa Rào!',
+        payload.type === 'food' ? '#ffd54f' : '#80f5ff'
+      );
       this._observeWeightNudge(c, CREATURE_ACTION.ENTERTAIN, 3);
     }
   }
@@ -722,10 +994,12 @@ export class CreatureAISystem {
     eventBus.emit('CREATURE_CONFUSED', this._confusedPayload);
   }
 
-  _applyLearning(c, action, baseDelta, forceFullDecay = false) {
-    const decay = forceFullDecay ? 1.0 : Math.max(0, Math.min(1, c.lastActionTimer / MEMORY_WINDOW));
+  _applyLearning(c, action, baseDelta, forceFullDecay = false, customTimeLeft = null) {
+    const timeVal = typeof customTimeLeft === 'number' ? customTimeLeft : c.lastActionTimer;
+    const decay = forceFullDecay ? 1.0 : Math.max(0.25, Math.min(1, timeVal / MEMORY_WINDOW));
     const schoolMult = computeLandmarkBonuses(gameState.world.buildings).wolfLearnMult;
-    let delta = Math.round(baseDelta * decay * schoolMult);
+    const leashMult = getLeashMeta(c.leash ? c.leash.mode : 'none').learnMult;
+    let delta = Math.round(baseDelta * decay * schoolMult * leashMult);
     if (delta === 0) {
       delta = baseDelta > 0 ? 1 : -1;
     }
@@ -759,20 +1033,30 @@ export class CreatureAISystem {
     if (!c) return;
 
     c.lonelyTimer = 0;
+    if (c.desires) {
+      c.desires.affection = Math.min(100, c.desires.affection + 14);
+      c.desires.boredom = Math.max(0, c.desires.boredom - 24);
+    }
     const wasHesitating = c.phase === 'hesitate' && c.currentAction;
     const wasBegging = c.phase === 'beg';
-    const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
-    const rememberedAction = wasHesitating ? c.currentAction : hasMemory ? c.lastAction : null;
+    const picked = selectSlidingMemoryAction(c.memoryRing, true);
+    const hasMemory = Boolean(
+      picked.action && c.weights[picked.action] !== undefined
+    );
+    const rememberedAction = wasHesitating ? c.currentAction : hasMemory ? picked.action : null;
+    const memTimeLeft = picked.index >= 0 ? c.memoryRing[picked.index].timeLeft : c.lastActionTimer;
 
     if (rememberedAction) {
-      this._applyLearning(c, rememberedAction, BASE_REWARD, Boolean(wasHesitating));
+      this._applyLearning(c, rememberedAction, BASE_REWARD, Boolean(wasHesitating), memTimeLeft);
       if (c.phase !== 'stunned') {
         c.feedbackType = 'pet';
         c.feedbackTimer = 1.6;
       }
+      this._setThought(c, `Ghi nhớ: ${getCreatureActionLabel(rememberedAction)}!`, '#b9f6ca', 2.6);
     } else if (wasBegging) {
       c.feedbackType = 'pet';
       c.feedbackTimer = 1.8;
+      this._setThought(c, 'Thích được xoa đầu quá!', '#ff80ab', 2.4);
     } else if (c.phase !== 'stunned' && c.phase !== 'sleep') {
       this._emitConfused(c);
     }
@@ -812,15 +1096,23 @@ export class CreatureAISystem {
     if (!c) return;
 
     c.lonelyTimer = 0;
+    if (c.desires) {
+      c.desires.affection = Math.max(0, c.desires.affection - 16);
+    }
     const wasSleeping = c.phase === 'sleep';
     const wasHesitatingEvil = c.phase === 'hesitate' && this._isEvilAction(c.currentAction);
-    const hasMemory = Boolean(c.lastAction && c.lastActionTimer > 0 && c.weights[c.lastAction] !== undefined);
-    const rememberedAction = wasHesitatingEvil ? c.currentAction : hasMemory ? c.lastAction : null;
+    const picked = selectSlidingMemoryAction(c.memoryRing, false);
+    const hasMemory = Boolean(
+      picked.action && c.weights[picked.action] !== undefined
+    );
+    const rememberedAction = wasHesitatingEvil ? c.currentAction : hasMemory ? picked.action : null;
+    const memTimeLeft = picked.index >= 0 ? c.memoryRing[picked.index].timeLeft : c.lastActionTimer;
 
     if (rememberedAction) {
       // Early discipline during the Teaching Moment hits harder and cancels the misdeed!
       const punish = wasHesitatingEvil ? Math.round(BASE_PUNISH * 1.15) : BASE_PUNISH;
-      this._applyLearning(c, rememberedAction, punish, Boolean(wasHesitatingEvil));
+      this._applyLearning(c, rememberedAction, punish, Boolean(wasHesitatingEvil), memTimeLeft);
+      this._setThought(c, `Con chừa: ${getCreatureActionLabel(rememberedAction)}!`, '#ff8a80', 2.6);
     } else {
       this._emitConfused(c);
     }
@@ -860,64 +1152,48 @@ export class CreatureAISystem {
   }
 
   /**
-   * Contextual Weighted Roulette selection with zero heap allocations.
+   * Zero-GC BDI (Beliefs – Desires – Intentions) weighted decision engine.
    */
   _pickWeightedAction() {
     const c = gameState.creature;
-    const w = c.weights;
     const cw = this._contextWeights;
     const village = gameState.village;
-    const alignment = gameState.belief.alignment;
-    const arch = c.archetype || CREATURE_ARCHETYPE.NEUTRAL;
-    const hasVillagers = village.villagers.length > 0;
-    const hasUnfinished = Boolean(this.world.findUnfinishedBuilding());
+
+    const p = this._bdiParams;
+    p.weights = c.weights;
+    p.desires = c.desires;
+    p.leashMode = c.leash ? c.leash.mode : 'none';
+    p.archetype = c.archetype || CREATURE_ARCHETYPE.NEUTRAL;
+    p.alignment = gameState.belief.alignment || 0;
+    p.villageFood = village.food || 0;
+    p.villageWood = village.wood || 0;
+    p.hasUnfinished = Boolean(this.world.findUnfinishedBuilding());
+    p.hasVillagers = village.villagers.length > 0;
+    p.seasonName = gameState.season ? gameState.season.name : 'spring';
+
+    const bdi = evaluateCreatureBDI(p, this._bdiOut);
+    c.bdiTopDrive = bdi.topDrive;
 
     let total = 0;
     for (let i = 0; i < ACTION_KEYS.length; i++) {
-      const key = ACTION_KEYS[i];
-      let mult = 1.0;
-
-      if (key === CREATURE_ACTION.HELP_GATHER) {
-        if (village.wood < 12 || village.food < 14) mult = 1.22;
-        else if (village.food >= 45 && village.wood >= 24 && !hasUnfinished) mult = 0.62;
-        if (arch === CREATURE_ARCHETYPE.GUARDIAN) mult *= 1.18;
-      } else if (key === CREATURE_ACTION.HELP_BUILD) {
-        if (!hasUnfinished) mult = 0.0;
-        else {
-          if (alignment >= 10) mult = 1.25;
-          if (arch === CREATURE_ARCHETYPE.GUARDIAN) mult *= 1.32;
-        }
-      } else if (key === CREATURE_ACTION.ENTERTAIN) {
-        if (!hasVillagers) mult = 0.15;
-        else if (village.food >= 45) mult = alignment >= 20 ? 1.45 : 1.25;
-        else if (alignment >= 20) mult = 1.3;
-        if (arch === CREATURE_ARCHETYPE.TRICKSTER) mult *= 1.3;
-      } else if (key === CREATURE_ACTION.STEAL_FOOD) {
-        const seasonName = gameState.season ? gameState.season.name : 'spring';
-        if (seasonName === 'winter' && village.food < 20) mult = 1.28;
-        else if (seasonName === 'autumn' && village.food >= 60) mult = 1.35;
-        else if (village.food <= 5) mult = 0.2;
-        else if (village.food >= 70) mult = 1.3;
-        if (arch === CREATURE_ARCHETYPE.TYRANT) mult *= 1.15;
-      } else if (key === CREATURE_ACTION.SCARE_VILLAGER) {
-        if (!hasVillagers) mult = 0.15;
-        else if (alignment <= -20) mult = 1.45;
-        if (arch === CREATURE_ARCHETYPE.TYRANT) mult *= 1.32;
-      }
-
-      const val = mult <= 0 ? 0 : Math.max(1, w[key] * mult);
+      const val = bdi.scores[ACTION_KEYS[i]] || 0;
       cw[i] = val;
       total += val;
     }
 
     if (total <= 0) return CREATURE_ACTION.HELP_GATHER;
 
+    // Under active Compassion/Aggression leash or urgent biological drive, bias strongly toward top BDI intent
+    if ((p.leashMode === 'compassion' || p.leashMode === 'aggression') && Math.random() < 0.65) {
+      return bdi.topAction;
+    }
+
     let roll = Math.random() * total;
     for (let i = 0; i < ACTION_KEYS.length; i++) {
       roll -= cw[i];
       if (roll <= 0) return ACTION_KEYS[i];
     }
-    return CREATURE_ACTION.HELP_GATHER;
+    return bdi.topAction || CREATURE_ACTION.HELP_GATHER;
   }
 
   /**
@@ -1121,6 +1397,26 @@ export class CreatureAISystem {
       return true;
     }
 
+    // 5b. Forest reforestation mini-miracle when trained and mature trees are sparse or stumps exist
+    const forestMin = arch === CREATURE_ARCHETYPE.GUARDIAN ? 22 : 32;
+    if ((aff.forest || 0) >= forestMin) {
+      const resources = gameState.world.resources;
+      let matureTrees = 0;
+      let stump = null;
+      for (let i = 0; i < resources.length; i++) {
+        const r = resources[i];
+        if (r.kind !== 'wood' || r.inWater || r.grabbed) continue;
+        if (r.stage === 'stump') stump = stump || r;
+        else matureTrees++;
+      }
+      if (stump || matureTrees <= 6) {
+        outPlan.type = 'forest';
+        outPlan.x = stump ? stump.x : gameState.world.island.cx - 110;
+        outPlan.y = stump ? stump.y : gameState.world.island.cy + 45;
+        return true;
+      }
+    }
+
     // 6. Tyrant / Evil intimidation Fire outside winter (generates Fear Belief!)
     if ((arch === CREATURE_ARCHETYPE.TYRANT || align <= -15) && seasonName !== 'winter' && aff.fire >= fireMin) {
       const targetV = this._findRandomVillager();
@@ -1141,6 +1437,7 @@ export class CreatureAISystem {
     if (aff.rain > bestVal) { bestVal = aff.rain; bestType = 'rain'; }
     if (aff.heal > bestVal) { bestVal = aff.heal; bestType = 'heal'; }
     if (aff.food > bestVal) { bestVal = aff.food; bestType = 'food'; }
+    if ((aff.forest || 0) > bestVal) { bestVal = aff.forest; bestType = 'forest'; }
     if (!bestType) return false;
 
     outPlan.type = bestType;
@@ -1151,6 +1448,9 @@ export class CreatureAISystem {
       const granary = this.world.findBuildingByType('granary');
       outPlan.x = granary ? granary.x + 28 : c.x;
       outPlan.y = granary ? granary.y + 26 : c.y;
+    } else if (bestType === 'forest') {
+      outPlan.x = gameState.world.island.cx - 95;
+      outPlan.y = gameState.world.island.cy + 36;
     } else {
       const shrine = this.world.findBuildingByType('shrine');
       outPlan.x = shrine ? shrine.x : c.x;
@@ -1272,11 +1572,21 @@ export class CreatureAISystem {
 
     const action = this._pickWeightedAction();
     c.currentAction = action;
-    c.lastAction = action;
-    c.lastActionTimer = MEMORY_WINDOW;
+    this._pushMemory(c, action);
     c.actionDone = false;
     c.carryingKind = null;
     c.fetchResId = null;
+
+    // Show crisp selective BDI Thought Bubble when biological drive or clear intent shifts
+    if (c.desires && c.desires.hunger >= 70 && action === CREATURE_ACTION.STEAL_FOOD) {
+      this._setThought(c, 'Đói quá... lẻn tìm đồ ăn!', '#ffb74d', 2.9);
+    } else if (c.desires && c.desires.boredom >= 66 && action === CREATURE_ACTION.ENTERTAIN) {
+      this._setThought(c, 'Chán quá, múa cho dân vui!', '#69f0ae', 2.8);
+    } else if (action === CREATURE_ACTION.HELP_BUILD) {
+      this._setThought(c, 'Đi giúp dân xây nhà!', '#ffe082', 2.6);
+    } else if (action === CREATURE_ACTION.SCARE_VILLAGER && c.leash && c.leash.mode === 'aggression') {
+      this._setThought(c, 'Gừừ... đi hù dọa dân!', '#ff8a80', 2.6);
+    }
 
     if (action === CREATURE_ACTION.HELP_GATHER) {
       const res = this._findGatherTarget(c);
@@ -1500,20 +1810,84 @@ export class CreatureAISystem {
       if (c.learnSignTimer === 0) c.learnSign = null;
     }
 
-    // Stamina drain / recovery
+    // Stamina drain / recovery & BDI Biological Desires tick (Zero-GC)
     if (c.phase === 'sleep') {
       c.stamina = Math.min(100, c.stamina + dt * 12);
     } else {
       c.stamina = Math.max(0, c.stamina - dt * 1.15);
     }
-
-    // Decay lastAction memory (kept fresh while hesitating or performing)
-    if (c.lastActionTimer > 0 && c.phase !== 'perform' && c.phase !== 'hesitate') {
-      c.lastActionTimer -= dt;
-      if (c.lastActionTimer <= 0) {
-        c.lastActionTimer = 0;
-        c.lastAction = null;
+    if (c.desires) {
+      const hungerRate = c.phase === 'sleep' ? 0.25 : 0.65;
+      c.desires.hunger = Math.min(100, c.desires.hunger + dt * hungerRate);
+      c.desires.fatigue = Math.max(0, Math.min(100, Math.round(100 - c.stamina)));
+      if (c.phase === 'wander' || c.phase === 'beg') {
+        c.desires.boredom = Math.min(100, c.desires.boredom + dt * 0.9);
+      } else if (
+        c.phase === 'fetch_go' ||
+        c.phase === 'fetch_return' ||
+        c.phase === 'follow_leash' ||
+        c.phase === 'mini_miracle' ||
+        c.currentAction === CREATURE_ACTION.ENTERTAIN
+      ) {
+        c.desires.boredom = Math.max(0, c.desires.boredom - dt * 4.5);
       }
+      if (c.desires.affection > 52) c.desires.affection = Math.max(52, c.desires.affection - dt * 0.08);
+      else if (c.desires.affection < 48) c.desires.affection = Math.min(48, c.desires.affection + dt * 0.08);
+    }
+
+    // Decay thought bubble timer
+    if (c.thought && c.thought.active) {
+      c.thought.timer -= dt;
+      if (c.thought.timer <= 0) {
+        c.thought.timer = 0;
+        c.thought.active = false;
+      }
+    }
+
+    // Decay 3-slot sliding memory ring + legacy lastActionTimer (kept fresh during perform/hesitate)
+    if (c.phase !== 'perform' && c.phase !== 'hesitate') {
+      if (c.lastActionTimer > 0) {
+        c.lastActionTimer -= dt;
+        if (c.lastActionTimer <= 0) {
+          c.lastActionTimer = 0;
+          c.lastAction = null;
+        }
+      }
+      if (Array.isArray(c.memoryRing)) {
+        for (let i = 0; i < c.memoryRing.length; i++) {
+          const s = c.memoryRing[i];
+          if (s.timeLeft > 0) {
+            s.timeLeft -= dt;
+            if (s.timeLeft <= 0) {
+              s.timeLeft = 0;
+              s.action = null;
+            }
+          }
+        }
+      }
+    }
+
+    // Update Leash tension relative to God Hand
+    if (c.leash && c.leash.mode !== 'none') {
+      const hand = gameState.godHand;
+      if (hand.visible) {
+        const hd = Math.hypot(hand.x - c.x, hand.y - c.y);
+        c.leash.tension = Math.max(0, Math.min(1, (hd - 90) / 220));
+        // Gentle elastic leash tug when wandering too far from the God Hand
+        if (
+          c.phase === 'wander' &&
+          hd > 235 &&
+          this.world.isPointOnIsland(hand.x, hand.y) &&
+          !this.world.isPointInWesternWater(hand.x, hand.y)
+        ) {
+          c.targetX = hand.x + (c.x < hand.x ? -46 : 46);
+          c.targetY = hand.y + 16;
+        }
+      } else {
+        c.leash.tension = 0;
+      }
+    } else if (c.leash) {
+      c.leash.tension = 0;
     }
 
     // Stunned state (after Slap)
@@ -1527,6 +1901,17 @@ export class CreatureAISystem {
     }
 
     c.stateTimer -= dt;
+
+    // Active Divine Leash Leading phase: walk briskly to target point, then act on context
+    if (c.phase === 'follow_leash') {
+      const arrived = this._moveToward(c, c.targetX, c.targetY, dt, WALK_SPEED * 1.18);
+      this._setWalkAnim(c, dt, 9.6, arrived);
+      if (arrived || c.stateTimer <= 0) {
+        if (c.leash) c.leash.hasTarget = false;
+        this._beginNextDecision(c);
+      }
+      return;
+    }
 
     // Walk home to cozy rest spot (Campfire / Wonder / Shrine) before curling up
     if (c.phase === 'approach_sleep') {
@@ -2260,8 +2645,44 @@ export class CreatureAISystem {
 
     ctx.restore();
 
-    // 3. Tiny action/feedback indicator above Wolf's head
-    this._renderCreatureBadge(ctx, c, drawX, drawY - c.renderH - 6);
+    // 3. Concise Thought Bubble (priority) OR tiny action/feedback badge above Wolf's head (never overlapping)
+    const showThought = Boolean(c.thought && c.thought.active && c.thought.timer > 0 && c.thought.text);
+    if (showThought) {
+      this._renderThoughtBubble(ctx, c, drawX, drawY - c.renderH - 16);
+    } else {
+      this._renderCreatureBadge(ctx, c, drawX, drawY - c.renderH - 6);
+    }
+  }
+
+  _renderThoughtBubble(ctx, c, x, y) {
+    const alpha = Math.min(1, c.thought.timer * 1.4);
+    const tx = Math.round(x);
+    const ty = Math.round(y + Math.sin(gameState.time * 3.8) * 1.5);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.font = 'bold 10px monospace';
+    const textW = Math.ceil(ctx.measureText(c.thought.text).width);
+    const bw = textW + 14;
+    const bh = 18;
+    const bx = Math.round(tx - bw * 0.5);
+    const by = Math.round(ty - bh);
+
+    ctx.fillStyle = 'rgba(11, 23, 36, 0.88)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = c.thought.accent || '#ffe082';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+
+    // Two tiny descending pixel thought dots toward the Wolf's head
+    ctx.fillStyle = c.thought.accent || '#ffe082';
+    ctx.fillRect(tx - 2, by + bh + 2, 4, 3);
+    ctx.fillRect(tx - 1, by + bh + 6, 2, 2);
+
+    ctx.fillStyle = '#fff9e6';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(c.thought.text, tx, by + bh * 0.5 + 0.5);
+    ctx.restore();
   }
 
   _renderCreatureBadge(ctx, c, x, y) {

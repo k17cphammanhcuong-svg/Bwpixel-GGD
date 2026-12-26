@@ -1,6 +1,6 @@
 import { eventBus } from '../core/eventBus.js';
 import { gameState, HAND_STATE, MAX_STROKE_POINTS, BALANCE_CONFIG } from '../core/gameState.js';
-import { computeDropPreviewAction } from '../core/balance.js';
+import { computeDropPreviewAction, getLeashMeta } from '../core/balance.js';
 import { MIRACLE_CONFIG } from './miracleSystem.js';
 
 /**
@@ -46,6 +46,9 @@ export class GodHandSystem {
     this._callWolfCooldown = 0;
     this._slapDir = 1;
 
+    this._downX = 0;
+    this._downY = 0;
+
     // Pre-allocated event payloads (zero GC)
     this._grabPayload = { target: null, resource: null, targetType: null, x: 0, y: 0 };
     this._throwPayload = { target: null, resource: null, targetType: null, vx: 0, vy: 0, vz: 0, speed: 0 };
@@ -53,6 +56,7 @@ export class GodHandSystem {
     this._petPayload = { x: 0, y: 0 };
     this._slapPayload = { x: 0, y: 0, vx: 0, vy: 0 };
     this._callPayload = { x: 0, y: 0 };
+    this._leashLeadPayload = { x: 0, y: 0 };
     this._dropPreview = {
       active: false,
       kind: null,
@@ -115,6 +119,7 @@ export class GodHandSystem {
   _handleDoubleTap(e) {
     const hand = gameState.godHand;
     if (hand.chargedMiracle || hand.state === HAND_STATE.GRAB) return;
+    if (gameState.creature && gameState.creature.leash && gameState.creature.leash.mode !== 'none') return;
     if (this._callWolfCooldown > 0) return;
     if (!this.world.isPointInInfluence(e.x, e.y)) return;
     if (this.creature && this.creature.isPointOnCreature(e.x, e.y)) return;
@@ -195,6 +200,8 @@ export class GodHandSystem {
     hand.pointerType = e.pointerType;
     hand.visible = true;
     this._prevHandX = e.x;
+    this._downX = e.x;
+    this._downY = e.y;
     this._dragVelX = 0;
     this._lastMoveX = e.x;
     this._lastMoveY = e.y;
@@ -384,8 +391,30 @@ export class GodHandSystem {
     hand.pointerType = e.pointerType;
     this._resetCreatureGesture();
 
-    // Finish DrawMiracle gesture and run $1 Recognizer
+    // Finish DrawMiracle gesture, OR quick click/tap to lead a leashed White Wolf
     if (hand.state === HAND_STATE.DRAW_MIRACLE) {
+      const leash = gameState.creature && gameState.creature.leash;
+      const clickDist = Math.hypot(e.x - this._downX, e.y - this._downY);
+      if (leash && leash.mode !== 'none' && clickDist < 18 && gameState.miracle.strokeLen <= 4) {
+        gameState.miracle.strokeLen = 0;
+        if (this.world.isPointOnIsland(e.x, e.y)) {
+          const meta = getLeashMeta(leash.mode);
+          this._leashLeadPayload.x = e.x;
+          this._leashLeadPayload.y = e.y;
+          eventBus.emit('GODHAND_LEASH_LEAD', this._leashLeadPayload);
+          if (this.world.triggerCallRing) {
+            this.world.triggerCallRing(e.x, e.y);
+          }
+          this.world.spawnSpark(e.x, e.y - 6, meta.color);
+          this.world.spawnSpark(e.x + 6, e.y - 2, '#ffffff');
+        }
+        hand.state = HAND_STATE.IDLE;
+        if (e.pointerType === 'touch' && !hand.chargedMiracle) {
+          hand.visible = false;
+        }
+        return;
+      }
+
       this._appendStrokePoint(e.x, e.y);
       if (this.miracle) {
         this.miracle.tryChargeFromStroke();
@@ -564,6 +593,7 @@ export class GodHandSystem {
 
   render(ctx) {
     const hand = gameState.godHand;
+    this._renderLeashTether(ctx, hand);
     if (!hand.visible && !hand.chargedMiracle) return;
 
     const hx = Math.round(hand.x);
@@ -799,6 +829,105 @@ export class GodHandSystem {
       ctx.fillRect(-5, -24 + bob, 10, 10);
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(-2, -22 + bob, 4, 4);
+    }
+
+    ctx.restore();
+  }
+
+  _renderLeashTether(ctx, hand) {
+    const c = gameState.creature;
+    if (!c || !c.leash || c.leash.mode === 'none') return;
+
+    const meta = getLeashMeta(c.leash.mode);
+    const sx = Math.round(c.x + (c.facing || 1) * 6);
+    const sy = Math.round(c.y - (c.renderH || 60) * 0.42);
+    const t = gameState.time;
+
+    ctx.save();
+
+    // Glowing collar halo on the Wolf's neck so active leash is always unmistakable
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.85;
+    ctx.beginPath();
+    ctx.ellipse(sx, sy + 2, 10, 4.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Optional waypoint ring when leading Wolf to a clicked target
+    if (c.leash.hasTarget) {
+      const pulse = 0.55 + Math.sin(t * 7) * 0.2;
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = meta.color;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 4]);
+      ctx.lineDashOffset = -t * 20;
+      ctx.beginPath();
+      ctx.ellipse(
+        Math.round(c.leash.targetX),
+        Math.round(c.leash.targetY) + 2,
+        18,
+        9,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Tether endpoint: God Hand when visible, otherwise active lead target
+    let hasEnd = false;
+    let ex = sx;
+    let ey = sy;
+    if (hand.visible) {
+      hasEnd = true;
+      ex = Math.round(hand.x);
+      ey = Math.round(hand.state === HAND_STATE.GRAB ? hand.y - GRAB_ALTITUDE - 4 : hand.y + 4);
+    } else if (c.leash.hasTarget) {
+      hasEnd = true;
+      ex = Math.round(c.leash.targetX);
+      ey = Math.round(c.leash.targetY - 4);
+    }
+
+    if (hasEnd) {
+      const dist = Math.hypot(ex - sx, ey - sy);
+      if (dist > 10) {
+        const tension = c.leash.tension || 0;
+        const sag = Math.max(6, Math.min(54, dist * 0.22 * (1 - tension * 0.72)));
+        const mx = (sx + ex) * 0.5;
+        const my = (sy + ey) * 0.5 + sag;
+
+        // Soft luminous outer aura along the curved leash
+        ctx.globalAlpha = 0.45;
+        ctx.strokeStyle = meta.glow;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, ex, ey);
+        ctx.stroke();
+
+        // Crisp inner dashed divine cord
+        ctx.globalAlpha = 0.92;
+        ctx.strokeStyle = meta.color;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.lineDashOffset = -t * 26;
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.quadraticCurveTo(mx, my, ex, ey);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // 4 animated energy beads sliding along the quadratic Bezier tether
+        for (let i = 0; i < 4; i++) {
+          const u = (t * 0.55 + i * 0.25) % 1;
+          const inv = 1 - u;
+          const bx = inv * inv * sx + 2 * inv * u * mx + u * u * ex;
+          const by = inv * inv * sy + 2 * inv * u * my + u * u * ey;
+          ctx.fillStyle = i % 2 === 0 ? '#ffffff' : meta.color;
+          ctx.fillRect(Math.round(bx) - 1, Math.round(by) - 1, 3, 3);
+        }
+      }
     }
 
     ctx.restore();

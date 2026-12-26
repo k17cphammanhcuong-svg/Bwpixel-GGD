@@ -23,6 +23,14 @@ import {
   createVillageWish,
   checkWishFulfilled,
   computeDayLighting,
+  LEASH_MODES,
+  cycleLeashMode,
+  getLeashMeta,
+  computeWorshipDanceBonus,
+  classifyVillagerEmotion,
+  getVillagerHoverSummary,
+  selectSlidingMemoryAction,
+  evaluateCreatureBDI,
 } from './balance.js';
 
 test('initial influence ring reaches starting farms and food sacks while keeping outer quarry outside', () => {
@@ -321,5 +329,173 @@ test('Shrine Offerings, Prayer Scrolls, and 4-phase Day/Dusk/Night lighting work
   assert.ok(getWorldBannerInfo('synergy_steam').text.includes('Hơi Nước'));
   assert.ok(getWorldBannerInfo('wish_completed', { title: 'Hiến Tế', belief: 28 }).text.includes('28'));
 });
+
+test('3-mode Divine Leash cycles cleanly and provides 1.4x learning boost when active', () => {
+  assert.deepEqual(LEASH_MODES, ['none', 'learning', 'compassion', 'aggression']);
+  assert.equal(cycleLeashMode('none'), 'learning');
+  assert.equal(cycleLeashMode('learning'), 'compassion');
+  assert.equal(cycleLeashMode('compassion'), 'aggression');
+  assert.equal(cycleLeashMode('aggression'), 'none');
+
+  assert.equal(getLeashMeta('none').learnMult, 1.0);
+  assert.equal(getLeashMeta('learning').learnMult, 1.4);
+  assert.equal(getLeashMeta('compassion').color, '#ffe082');
+  assert.equal(getLeashMeta('aggression').color, '#ff5252');
+});
+
+test('Worship Circle Dance, Villager Emotional Memory, and Breeder/Worshipper drop previews work deterministically', () => {
+  const solo = computeWorshipDanceBonus(1);
+  assert.equal(solo.active, false);
+  assert.equal(solo.multiplier, 1.0);
+
+  const pair = computeWorshipDanceBonus(2);
+  assert.equal(pair.active, true);
+  assert.equal(pair.multiplier, 1.25);
+
+  const circle = computeWorshipDanceBonus(5);
+  assert.equal(circle.active, true);
+  assert.equal(circle.multiplier, 1.6);
+
+  assert.equal(classifyVillagerEmotion(60).label, 'Kính Ngưỡng');
+  assert.equal(classifyVillagerEmotion(60).workMult, 1.18);
+  assert.equal(classifyVillagerEmotion(-60).label, 'Khiếp Sợ');
+  assert.equal(classifyVillagerEmotion(-60).workMult, 1.22);
+  assert.equal(classifyVillagerEmotion(0).label, 'Bình Thản');
+
+  const hover = getVillagerHoverSummary({
+    gender: 'female',
+    discipleRole: 'worship',
+    discipleTimer: 30,
+    emotion: 55,
+    state: 'pray',
+    inWorshipCircle: true,
+  });
+  assert.equal(hover.roleLabel, 'Môn đồ Cúng Tế');
+  assert.equal(hover.emotionLabel, 'Kính Ngưỡng');
+  assert.ok(hover.taskLabel.includes('múa vòng tròn'));
+
+  const buildings = [
+    { type: 'shrine', built: true, x: 800, y: 465, radius: 42 },
+    { type: 'house', built: true, x: 675, y: 345, radius: 34 },
+  ];
+  const worshipPreview = computeDropPreviewAction({
+    grabbedType: 'villager',
+    grabbedKind: null,
+    x: 810,
+    y: 470,
+    buildings,
+    farms: [],
+    resources: [],
+    creature: null,
+  });
+  assert.equal(worshipPreview.kind, 'disciple_worship');
+  assert.equal(worshipPreview.label, 'Cúng tế');
+
+  const breederPreview = computeDropPreviewAction({
+    grabbedType: 'villager',
+    grabbedKind: null,
+    x: 680,
+    y: 350,
+    buildings,
+    farms: [],
+    resources: [],
+    creature: null,
+  });
+  assert.equal(breederPreview.kind, 'disciple_breeder');
+  assert.equal(breederPreview.label, 'Sinh sản');
+});
+
+test('White Wolf BDI cognitive engine and 3-slot sliding memory pick intent and reward/punish accurately', () => {
+  const ring = [
+    { action: 'steal_food', timeLeft: 9.5 },
+    { action: 'help_gather', timeLeft: 12.0 },
+    { action: null, timeLeft: 0 },
+  ];
+  // Petting prefers recent good action even if an evil one is in memory
+  assert.equal(selectSlidingMemoryAction(ring, true).action, 'help_gather');
+  // Slapping prefers recent bad action even if a good action happened more recently
+  assert.equal(selectSlidingMemoryAction(ring, false).action, 'steal_food');
+
+  const baseWeights = {
+    help_gather: 30,
+    help_build: 30,
+    entertain: 25,
+    steal_food: 22,
+    scare_villager: 20,
+  };
+  const out = {
+    topAction: '',
+    topDrive: '',
+    scores: { help_gather: 0, help_build: 0, entertain: 0, steal_food: 0, scare_villager: 0 },
+  };
+
+  // Compassion leash + unfinished building -> strongly prioritizes help_build
+  evaluateCreatureBDI(
+    {
+      weights: baseWeights,
+      desires: { hunger: 20, fatigue: 15, boredom: 20, affection: 75 },
+      leashMode: 'compassion',
+      archetype: 'guardian',
+      alignment: 40,
+      villageFood: 60,
+      villageWood: 30,
+      hasUnfinished: true,
+      hasVillagers: true,
+    },
+    out
+  );
+  assert.equal(out.topAction, 'help_build');
+  assert.equal(out.topDrive, 'leash');
+
+  // Aggression leash -> strongly prioritizes scare_villager
+  evaluateCreatureBDI(
+    {
+      weights: baseWeights,
+      desires: { hunger: 25, fatigue: 15, boredom: 30, affection: 35 },
+      leashMode: 'aggression',
+      archetype: 'tyrant',
+      alignment: -40,
+      villageFood: 60,
+      villageWood: 30,
+      hasUnfinished: true,
+      hasVillagers: true,
+    },
+    out
+  );
+  assert.equal(out.topAction, 'scare_villager');
+
+  // High hunger with no leash -> pushes hunger drive & elevates steal_food temptation
+  evaluateCreatureBDI(
+    {
+      weights: { help_gather: 18, help_build: 18, entertain: 18, steal_food: 30, scare_villager: 12 },
+      desires: { hunger: 88, fatigue: 10, boredom: 15, affection: 50 },
+      leashMode: 'none',
+      archetype: 'neutral',
+      alignment: 0,
+      villageFood: 55,
+      villageWood: 40,
+      hasUnfinished: false,
+      hasVillagers: true,
+    },
+    out
+  );
+  assert.equal(out.topDrive, 'hunger');
+  assert.equal(out.topAction, 'steal_food');
+
+  const wolfCard = getWolfPersonalitySummary({
+    growthStage: 'adult',
+    archetype: 'guardian',
+    mood: 0.8,
+    state: 'help_build',
+    leash: { mode: 'compassion' },
+    desires: { hunger: 18, fatigue: 20, boredom: 15 },
+    memoryRing: ring,
+    weights: baseWeights,
+  });
+  assert.equal(wolfCard.leashLabel, 'Nhân Từ');
+  assert.ok(wolfCard.driveSummary.includes('No bụng'));
+  assert.equal(wolfCard.lastMemoryLabel, 'Gom tài nguyên');
+});
+
 
 
