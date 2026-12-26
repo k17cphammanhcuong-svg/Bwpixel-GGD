@@ -1,0 +1,342 @@
+{
+  "schema": "bw.art_manifest.v1",
+  "version": "1.0.0",
+  "repo": "Bwpixel-GGD",
+  "provenance": "mixed offline via agent-sprite-forge: codeart2d for action/villager/well sheets, forge_palette OKLab+HSV transform for derived evil wolf master/cub sheets (no image model)",
+  "generatedWith": {
+    "python": "/tmp/asf-venv/bin/python",
+    "asf": "agent-sprite-forge v1.0.2",
+    "tools": [
+      "skills/codeart2d/scripts/render_pixelspec.py --strict-qc",
+      "skills/codeart2d/scripts/pixel_qa.py --detect-grid",
+      "skills/generate2dsprite/scripts/sheet_qc.py spill",
+      "shared/forge_palette.py (OKLab)",
+      "shared/forge_matte.py (matte_qa)"
+    ]
+  },
+  "assets": [
+    {
+      "file": "wolf_good_actions.webp",
+      "path": "assets/wolf_good_actions.webp",
+      "pack": "wolves",
+      "width": 768,
+      "height": 640,
+      "cols": 4,
+      "rows": 5,
+      "cellW": 192,
+      "cellH": 128,
+      "logicalW": 48,
+      "logicalH": 32,
+      "scale": 4,
+      "anchorX": 96,
+      "anchorY": 121,
+      "rowNames": [
+        "sit",
+        "run",
+        "cast",
+        "slapped",
+        "petted"
+      ],
+      "emptyCells": [],
+      "bytes": 4658,
+      "sha256": "a67aa68f677c49960db3223a9e8a41b7ba81d170731a0aeda20c7b16e6f9189b",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/wolves/wolf_good_body.pixelspec.json",
+        "tools/art/wolves/wolf_good_fx.pixelspec.json"
+      ],
+      "notes": "48x32 logical PixelSpec @ 4x nearest-neighbor (strict-qc pass, period=4, partial_alpha=0). Grounded body bottom row 30 (px 123); airborne run_2 row 27 (px 111). cast_1/cast_2 have >=1 logical px top headroom (body y>=2..3, fx y>=1). Contains 1168 intentional #ff5d8f pixels (tongue/blush/hearts, allowlisted).",
+      "intentional_pink_hexes": {
+        "#ff5d8f": {
+          "rgba": [
+            255,
+            93,
+            143,
+            255
+          ],
+          "pixelCount": 1168,
+          "reason": "Intentional tongue (run), cheek blush (slapped), and floating hearts/blush/tongue (petted); NOT matte/magenta bleed.",
+          "cells": {
+            "r1c0_run_0": 64,
+            "r1c1_run_1": 64,
+            "r1c2_run_2": 64,
+            "r1c3_run_3": 64,
+            "r3c0_slapped_0": 32,
+            "r3c1_slapped_1": 32,
+            "r4c1_petted_1": 176,
+            "r4c2_petted_2": 496,
+            "r4c3_petted_3": 176
+          }
+        }
+      }
+    },
+    {
+      "file": "wolf_evil_actions.webp",
+      "path": "assets/wolf_evil_actions.webp",
+      "pack": "wolves",
+      "width": 768,
+      "height": 640,
+      "cols": 4,
+      "rows": 5,
+      "cellW": 192,
+      "cellH": 128,
+      "logicalW": 48,
+      "logicalH": 32,
+      "scale": 4,
+      "anchorX": 96,
+      "anchorY": 121,
+      "rowNames": [
+        "sit",
+        "run",
+        "cast",
+        "slapped",
+        "petted"
+      ],
+      "emptyCells": [],
+      "bytes": 4766,
+      "sha256": "5fa95d2b69b2e0d74a440fc823320b6f221b0a72e5d80d98175e2b7f7d6f221a",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/wolves/wolf_evil_body.pixelspec.json",
+        "tools/art/wolves/wolf_evil_fx.pixelspec.json"
+      ],
+      "notes": "Distinct Evil Wolf design (obsidian fur, horn nubs, spiky dorsal mane, jagged flame tail, glowing crimson eyes, flank scar, fangs) \u2014 NOT a hue shift. 48x32 logical PixelSpec @ 4x nearest-neighbor (strict-qc pass, period=4, partial_alpha=0). Grounded body bottom row 30 (px 123); airborne run_2 row 27 (px 111). M2a polish: curved/tapered shadow-fire tongues on cast_1, removed diagonal belly line on cast_2, >=1 logical px top headroom on cast_1/cast_2."
+    },
+    {
+      "file": "wolf_evil_master_4frames.webp",
+      "path": "assets/wolf_evil_master_4frames.webp",
+      "pack": "wolves",
+      "width": 1536,
+      "height": 896,
+      "cols": 8,
+      "rows": 7,
+      "cellW": 192,
+      "cellH": 128,
+      "logicalW": null,
+      "logicalH": null,
+      "scale": 1,
+      "anchorX": 96,
+      "anchorY": 121,
+      "rowNames": [
+        "walk_front_back",
+        "walk_right_left",
+        "attack_front_back",
+        "attack_right_left",
+        "wonder_roar",
+        "eat_sleep",
+        "work_anvil"
+      ],
+      "emptyCells": [
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ]
+      ],
+      "bytes": 516112,
+      "sha256": "05616472fe424a4b992d3827d77a5051cc2171d462c28822b753f7f1ca556c95",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "provenance": "recolored/transformed from existing raster master via agent-sprite-forge forge_palette OKLab+HSV (no image model)",
+      "sources": [
+        "Bwpixel-GGD/assets/snow_wolf_master_4frames.webp",
+        "tools/art/wolves/build_evil_masters.py"
+      ],
+      "notes": "2-legged Evil Wolf Master (Lv 7-10) derived from GGD snow_wolf_master_4frames.webp via ASF OKLab + HSV transform (obsidian-slate fur, dark iron armor w/ crimson trim, crimson/ember-orange/incandescent yellow-cream #ffd860/#fff2b0 magic & slash cores, preserved meat bones in r5c0..3, r6c4..7 empty). M2a fix: bidirectional cyan-enclosure + geodesic dilation eliminates dark slate-gray slash core streaks."
+    },
+    {
+      "file": "wolf_evil_cub_4frames.webp",
+      "path": "assets/wolf_evil_cub_4frames.webp",
+      "pack": "wolves",
+      "width": 1536,
+      "height": 896,
+      "cols": 8,
+      "rows": 7,
+      "cellW": 192,
+      "cellH": 128,
+      "logicalW": null,
+      "logicalH": null,
+      "scale": 1,
+      "anchorX": 96,
+      "anchorY": 121,
+      "rowNames": [
+        "walk_down_up",
+        "walk_right_left",
+        "attack_front_back",
+        "attack_right_left",
+        "wonder_howl",
+        "eat_sleep",
+        "mine_crystal"
+      ],
+      "emptyCells": [
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ]
+      ],
+      "bytes": 435082,
+      "sha256": "22866adf834ddec11a98d463df93aa931d70daabd4b584a9c07a1db5a55ead95",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "provenance": "recolored/transformed from existing raster master via agent-sprite-forge forge_palette OKLab+HSV (no image model)",
+      "sources": [
+        "Bwpixel-GGD/assets/wolf_good_master_4frames_v2.webp",
+        "tools/art/wolves/build_evil_masters.py"
+      ],
+      "notes": "4-legged Evil Wolf Cub (Lv 1-6) derived from GGD wolf_good_master_4frames_v2.webp via ASF OKLab + HSV transform (obsidian-slate fur, crimson/ember-orange/incandescent yellow-cream #ffd860/#fff2b0 magic & slash cores, preserved meat bones in r5c0..3 and crisp rose-pink floating hearts/blush in r5c2, tightened r6c1 eye contrast, stray pink cleaned, r6c4..7 empty). M2a fix: bidirectional cyan-enclosure + geodesic dilation eliminates hollow dark slate-gray slash cores on r2c1/r2c2/r2c5/r2c6/r3c1/r3c2/r3c5/r3c6."
+    },
+    {
+      "file": "villager_male_sheet.png",
+      "path": "assets/villager_male_sheet.png",
+      "pack": "village",
+      "width": 512,
+      "height": 640,
+      "cols": 4,
+      "rows": 4,
+      "cellW": 128,
+      "cellH": 160,
+      "logicalW": 16,
+      "logicalH": 20,
+      "scale": 8,
+      "anchorX": 64,
+      "anchorY": 160,
+      "rowNames": [
+        "idle",
+        "walk",
+        "work",
+        "pray"
+      ],
+      "emptyCells": [],
+      "bytes": 6335,
+      "sha256": "d516b7be937cdd09ca45c96faccae88a6fb46a49abd73a5623de7636fc666270",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "pinkBleedPx": 0,
+      "uniqueColors": 13,
+      "pixelQaExit": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/village/villager_male.pixelspec.json"
+      ]
+    },
+    {
+      "file": "villager_female_sheet.png",
+      "path": "assets/villager_female_sheet.png",
+      "pack": "village",
+      "width": 512,
+      "height": 640,
+      "cols": 4,
+      "rows": 4,
+      "cellW": 128,
+      "cellH": 160,
+      "logicalW": 16,
+      "logicalH": 20,
+      "scale": 8,
+      "anchorX": 64,
+      "anchorY": 160,
+      "rowNames": [
+        "idle",
+        "walk",
+        "work",
+        "pray"
+      ],
+      "emptyCells": [],
+      "bytes": 6357,
+      "sha256": "927285c1471a755c4c568c2dcd63bf040f812a395f576f86d907310523d7b0ab",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "pinkBleedPx": 0,
+      "uniqueColors": 14,
+      "pixelQaExit": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/village/villager_female.pixelspec.json"
+      ]
+    },
+    {
+      "file": "sanctuary_well.png",
+      "path": "assets/island/sanctuary_well.png",
+      "pack": "village",
+      "width": 192,
+      "height": 192,
+      "cols": 1,
+      "rows": 1,
+      "cellW": 192,
+      "cellH": 192,
+      "logicalW": 48,
+      "logicalH": 48,
+      "scale": 4,
+      "anchorX": 96,
+      "anchorY": 192,
+      "rowNames": [],
+      "emptyCells": [],
+      "bytes": 2603,
+      "sha256": "1458c8e3a16dade6b5e2af0676d9ce023d135716f28aacf5c339a20199275605",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "pinkBleedPx": 0,
+      "uniqueColors": 25,
+      "pixelQaExit": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/village/sanctuary_well.pixelspec.json"
+      ]
+    },
+    {
+      "file": "sanctuary_well_evil.png",
+      "path": "assets/island/sanctuary_well_evil.png",
+      "pack": "village",
+      "width": 192,
+      "height": 192,
+      "cols": 1,
+      "rows": 1,
+      "cellW": 192,
+      "cellH": 192,
+      "logicalW": 48,
+      "logicalH": 48,
+      "scale": 4,
+      "anchorX": 96,
+      "anchorY": 192,
+      "rowNames": [],
+      "emptyCells": [],
+      "bytes": 2720,
+      "sha256": "39bae27c6c56fd11a327ee6e663fc76933f4d879a8e7acd1833c15bcf6881885",
+      "semiAlphaPx": 0,
+      "strictMagentaPx": 0,
+      "pinkBleedPx": 0,
+      "uniqueColors": 25,
+      "pixelQaExit": 0,
+      "provenance": "code-drawn via agent-sprite-forge codeart2d (no image model)",
+      "sources": [
+        "tools/art/village/sanctuary_well_evil.pixelspec.json"
+      ]
+    }
+  ]
+}

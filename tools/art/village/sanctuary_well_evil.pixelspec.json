@@ -1,0 +1,102 @@
+{
+  "schema": "codeart2d.pixelspec.v1",
+  "name": "sanctuary_well_evil",
+  "canvas": [
+    48,
+    48
+  ],
+  "anchor_px": [
+    24,
+    48
+  ],
+  "palette": {
+    "o": "#120c16",
+    "s": "#211d29",
+    "t": "#363042",
+    "u": "#4f465b",
+    "v": "#6f637a",
+    "w": "#9586a1",
+    "b": "#1d1319",
+    "c": "#362026",
+    "d": "#543038",
+    "e": "#75464c",
+    "r": "#261019",
+    "p": "#4d1826",
+    "q": "#7e2434",
+    "x": "#b03d4c",
+    "n": "#590e1d",
+    "m": "#aa1c2d",
+    "a": "#f0453e",
+    "i": "#ffc98a",
+    "g": "#6e3819",
+    "y": "#cf7430",
+    "z": "#ffd880",
+    "f": "#291d22",
+    "h": "#4d3234",
+    "k": "#7a443e",
+    "l": "#807484"
+  },
+  "outline": {
+    "mode": "none"
+  },
+  "layers": [
+    {
+      "name": "building",
+      "z": 0,
+      "origin": [
+        0,
+        0
+      ],
+      "rows": [
+        "................................................",
+        ".......................oo.......................",
+        "......................ozao......................",
+        ".....................ooamoo.....................",
+        "....................ovoyyouo....................",
+        "....................otvgguso....................",
+        "..................ooxxqzzprroo..................",
+        "................ooxqqqqzzpprrroo................",
+        "..............ooxxxxxqqygppprrrroo..............",
+        "............ooqxxqqxqppygrrpprrrrroo............",
+        "...........oxxxxxxxqqxqygqppprrrrrrro...........",
+        ".........ooqqxxqqxqppqqygpprrprrrrrrroo.........",
+        "....oo.ooxxxxxxxxxqxqqqygppqppprrrrrrrroo.oo....",
+        "...ovwoxxqqxxqqxxppqqpyyggrpprrprrrrrrrrrovso...",
+        "...ogggxxxxxxxxxeeeeeeeeddddddddpppppppppgggo...",
+        "....oodddddcdcddooodoooooooocooobbbbbbbbbboo....",
+        "......oooooogdddcccoooooooooobbbccdgoooooo......",
+        "..........ooedeeeeeeeeeddddllldddddcogo.........",
+        "..........ooedcbcbcbcbcbcbcglgcbcbdcodco........",
+        "..........ooedcoooooooooooooloooobdcoobo........",
+        "..........ooedo...z.......oolo...odcooo.........",
+        "..........ooedo.......i..oolloo..odcoo..........",
+        "..........ooedo...i..a..ooaianoo.odcoo..........",
+        "..........ooedo..a.oooooooeddcbooodcoo..........",
+        "..........ooedooooowwwwvvogyyggooodcoo..........",
+        "..........oogdwwwssnnnnnnoeddcbouudgoo..........",
+        "..........oogdsnnnmaaammmmooooonnsdgoo..........",
+        ".........ovobonniiiaaiiaaaaaamnnnnoboto.........",
+        "........ovvvvnnmmmiiiaaaaaaaaamnnnntttto........",
+        ".........ovvvnnnmmmaaaaaaaaaammmnnnttto.........",
+        "..........ovvvgnnnnmmmmmmmmmmnnnntttto..........",
+        "...........oootttttttnnnnnnsssssssooo...........",
+        "..........oooooossssssssssssoaosoooooo..........",
+        "..........ovtvvoovtuuuuustttoiosssssso..........",
+        "..........otttommotttssssssooamossssso..........",
+        "..........owwwwoaovvvssysuomaoiotsssso..........",
+        "..........ovvvvomaouusgigsmaooamosssso..........",
+        "..........otttttomottsgagsoossoamossso..........",
+        "..........owtvwwwotuuusgstttttsoiossso..........",
+        "..........ovtvvvvvtuuuuustttttsoamosso..........",
+        "........oootthtttttttsssssssssssoafssooo........",
+        ".......okauvvkftwwtttsuutttsttttomhostkao.......",
+        "......ohhkuvvvvtvvtttsuutttstttttoosskhhto......",
+        ".....otfhfhtmtttttvvvvvvvuuuuusssssmhfsffso.....",
+        ".....ottttfhktttttsttttttttttssssskhfssssso.....",
+        "......ooosshffssssssssssssssssssssfffssooo......",
+        ".........oooooossssssssssssssssssoooooo.........",
+        ".............oooooooooooooooooooooo............."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,583 @@
+{
+  "schema": "codeart2d.pixelspec.v1",
+  "name": "villager_female",
+  "canvas": [
+    16,
+    20
+  ],
+  "anchor_px": [
+    8,
+    20
+  ],
+  "palette": {
+    "A": "#221816",
+    "B": "#b05e2e",
+    "C": "#f2cc56",
+    "D": "#803e1e",
+    "E": "#f6cea8",
+    "F": "#201a1e",
+    "G": "#f49a92",
+    "H": "#dba67e",
+    "I": "#cc584e",
+    "J": "#f4e8ce",
+    "K": "#623e24",
+    "L": "#9c3a34",
+    "M": "#d4c4a8",
+    "N": "#4c3020"
+  },
+  "outline": {
+    "mode": "none"
+  },
+  "poses": {
+    "idle_0": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "..AAIIIJJIIIAA..",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "idle_1": [
+      "................",
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "..AAIIIJJIIIAA..",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "idle_2": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEAEEAEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "..AAIIIJJIIIAA..",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "idle_3": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "...AAIIJJIIAA...",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "walk_0": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "..AAIIIJJIIAA...",
+      ".AEAIIIJJIIAAA..",
+      "..AAAKKCCKKAEA..",
+      "...AIIJJJJIIAA..",
+      "...AIIJJJJIIA...",
+      "...AILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "...ANNA..ANNA...",
+      "...ANNA...AA....",
+      "....AA.........."
+    ],
+    "walk_1": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "..AAIIIJJIIIAA..",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNA.NNA....",
+      ".....AA..AA....."
+    ],
+    "walk_2": [
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "...AAIIJJIIIAA..",
+      "..AAAIIJJIIIAEA.",
+      "..AEAKKCCKKAAA..",
+      "..AAIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIA...",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "...ANNA..ANNA...",
+      "....AA...ANNA...",
+      "..........AA...."
+    ],
+    "walk_3": [
+      "................",
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "..AAIIIJJIIIAA..",
+      "..AEAIIJJIIAEA..",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "work_0": [
+      "....AAAAAA......",
+      "...ABBBBBBA.....",
+      "..ABBBCCBBBA....",
+      ".ABDEEEEEEDBA...",
+      ".ABBEEEEEEBBA...",
+      ".ABDEFEEFEDBA.A.",
+      ".ABBEGEEGEBBAAMA",
+      "..AAHHHHHHAA.AKA",
+      "..AAIIJJIIAA.ABA",
+      ".AAIIIJJIIIAA.A.",
+      ".AEAIIJJIIAEAA..",
+      "..AAKKCCKKAKAA..",
+      "..AIIJJJJIKAA...",
+      "..AIIJJJJIIA....",
+      ".AAILJJJJLIAA...",
+      ".AILLMMMMLLIA...",
+      "..AAAAAAAAAA....",
+      "...ANNA.ANNA....",
+      "...ANNA.ANNA....",
+      "....AA...AA....."
+    ],
+    "work_1": [
+      "....AAAAAA...AA.",
+      "...ABBBBBBA.AMMA",
+      "..ABBBCCBBBAAMKA",
+      ".ABDEEEEEEDBA.A.",
+      ".ABBEEEEEEBBA.K.",
+      ".ABDEFEEFEDBA.A.",
+      ".ABBEGEEGEBBAE..",
+      "..AAHHHHHHAAIA..",
+      "..AAIIJJIIAAA...",
+      ".AAIIIJJIIAA....",
+      ".AEAIIJJIIA.....",
+      "..AAKKCCKKA.....",
+      "..AIIJJJJIA.....",
+      "..AIIJJJJIA.....",
+      ".AAILJJJJLIA....",
+      ".AILLMMMMLLIA...",
+      "..AAAAAAAAAA....",
+      "...ANNA.ANNA....",
+      "...ANNA.ANNA....",
+      "....AA...AA....."
+    ],
+    "work_2": [
+      "................",
+      "....AAAAAA......",
+      "...ABBBBBBA.....",
+      "..ABBBCCBBBA....",
+      ".ABDEEEEEEDBA...",
+      ".ABBEEEEEEBBA...",
+      ".ABDEFEEFEDBA...",
+      ".ABBEGEEGEBBA...",
+      "..AAHHHHHHAA....",
+      "..AAIIJJIIAA....",
+      ".AAIIIJJIIIAA...",
+      ".AEAIIJJIIAEA...",
+      "..AAKKCCKKAKA...",
+      "..AIIJJJJIIAKA..",
+      ".AAILJJJJLIAAKA.",
+      ".AILLMMMMLLAMMA.",
+      "..AAAAAAAAAAAMA.",
+      "..ANNA.ANNA.CJA.",
+      "..ANNA.ANNA..CA.",
+      "...AA...AA...AA."
+    ],
+    "work_3": [
+      "....AAAAAA......",
+      "...ABBBBBBA.....",
+      "..ABBBCCBBBA....",
+      ".ABDEEEEEEDBA...",
+      ".ABBEEEEEEBBA...",
+      ".ABDEFEEFEDBA...",
+      ".ABBEGEEGEBBA...",
+      "..AAHHHHHHAA....",
+      "..AAIIJJIIAA....",
+      ".AAIIIJJIIIAA...",
+      ".AEAIIJJIIAEAA..",
+      "..AAKKCCKKAKMMA.",
+      "..AIIJJJJIA.KCA.",
+      "..AIIJJJJIA..AA.",
+      ".AAILJJJJLIA....",
+      ".AILLMMMMLLIA.J.",
+      "..AAAAAAAAAA....",
+      "...ANNA.ANNA....",
+      "...ANNA.ANNA....",
+      "....AA...AA....."
+    ],
+    "pray_0": [
+      "................",
+      ".....AAAAAA.....",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABBEEEEEEBBA..",
+      "..ABDEAEEAEDBA..",
+      "..ABBEGEEGEBBA..",
+      "...AAHHHHHHAA...",
+      "...AAIIJJIIAA...",
+      "...AAIHEEHIAA...",
+      "...AAIAAAAIAA...",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "pray_1": [
+      ".....AAAAAA..C..",
+      "....ABBBBBBA....",
+      "...ABBBCCBBBA...",
+      "..ABDEEEEEEDBA..",
+      "..ABDEFEEFEDBA..",
+      "..ABDEEEEEEDBA..",
+      "..ABBEGEEGEBBA..",
+      "AAA.AHHHHHHA.AAA",
+      "AEA.AIIJJIIA.AEA",
+      "AIAAIIIJJIIIAAIA",
+      ".AAAAIIJJIIAAAA.",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "pray_2": [
+      "..C..AAAAAA..C..",
+      ".C..ABBBBBBA..C.",
+      "...ABBBCCBBBA...",
+      ".A.ABEEEEEEBA.A.",
+      "AEABEFEEEEFEBAEA",
+      "AIABEGEEEEGEBAIA",
+      ".AIAAHHHHHHAAIA.",
+      "..AAAIIJJIIAAA..",
+      "...AAIIJJIIAA...",
+      "...AAIIJJIIAA...",
+      "...AAIIJJIIAA...",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "...AAAAAAAAAA...",
+      "....ANNAANNA....",
+      "....ANNAANNA....",
+      ".....AA..AA....."
+    ],
+    "pray_3": [
+      ".C...AAAAAA...C.",
+      "..C.ABBBBBBA.C..",
+      "...ABBBCCBBBA...",
+      ".A.ABEEEEEEBA.A.",
+      "AEABEFEEEEFEBAEA",
+      "AIABEGEEEEGEBAIA",
+      ".AIAAHHHHHHAAIA.",
+      "..AAAIIJJIIAAA..",
+      "...AAIIJJIIAA...",
+      "...AAIIJJIIAA...",
+      "...AAKKCCKKAA...",
+      "...AIIJJJJIIA...",
+      "..AAILJJJJLIAA..",
+      "..AILLMMMMLLIA..",
+      "..ANNAAMMAANNA..",
+      "..ANNA.AA.ANNA..",
+      "..ANNA....ANNA..",
+      "...AA......AA...",
+      "................",
+      "................"
+    ]
+  },
+  "layers": [
+    {
+      "name": "body",
+      "z": 0,
+      "origin": [
+        0,
+        0
+      ],
+      "rows": "idle_0"
+    }
+  ],
+  "frames": [
+    {
+      "name": "idle_0",
+      "layers": {
+        "body": {
+          "rows": "idle_0"
+        }
+      }
+    },
+    {
+      "name": "idle_1",
+      "layers": {
+        "body": {
+          "rows": "idle_1"
+        }
+      }
+    },
+    {
+      "name": "idle_2",
+      "layers": {
+        "body": {
+          "rows": "idle_2"
+        }
+      }
+    },
+    {
+      "name": "idle_3",
+      "layers": {
+        "body": {
+          "rows": "idle_3"
+        }
+      }
+    },
+    {
+      "name": "walk_0",
+      "layers": {
+        "body": {
+          "rows": "walk_0"
+        }
+      }
+    },
+    {
+      "name": "walk_1",
+      "layers": {
+        "body": {
+          "rows": "walk_1"
+        }
+      }
+    },
+    {
+      "name": "walk_2",
+      "layers": {
+        "body": {
+          "rows": "walk_2"
+        }
+      }
+    },
+    {
+      "name": "walk_3",
+      "layers": {
+        "body": {
+          "rows": "walk_3"
+        }
+      }
+    },
+    {
+      "name": "work_0",
+      "layers": {
+        "body": {
+          "rows": "work_0"
+        }
+      }
+    },
+    {
+      "name": "work_1",
+      "layers": {
+        "body": {
+          "rows": "work_1"
+        }
+      }
+    },
+    {
+      "name": "work_2",
+      "layers": {
+        "body": {
+          "rows": "work_2"
+        }
+      }
+    },
+    {
+      "name": "work_3",
+      "layers": {
+        "body": {
+          "rows": "work_3"
+        }
+      }
+    },
+    {
+      "name": "pray_0",
+      "layers": {
+        "body": {
+          "rows": "pray_0"
+        }
+      }
+    },
+    {
+      "name": "pray_1",
+      "layers": {
+        "body": {
+          "rows": "pray_1"
+        }
+      }
+    },
+    {
+      "name": "pray_2",
+      "layers": {
+        "body": {
+          "rows": "pray_2"
+        }
+      }
+    },
+    {
+      "name": "pray_3",
+      "layers": {
+        "body": {
+          "rows": "pray_3"
+        }
+      }
+    }
+  ],
+  "clips": {
+    "idle": {
+      "frames": [
+        "idle_0",
+        "idle_1",
+        "idle_2",
+        "idle_3"
+      ],
+      "duration_ms": [
+        320,
+        320,
+        140,
+        300
+      ],
+      "loop": true
+    },
+    "walk": {
+      "frames": [
+        "walk_0",
+        "walk_1",
+        "walk_2",
+        "walk_3"
+      ],
+      "duration_ms": 150,
+      "loop": true
+    },
+    "work": {
+      "frames": [
+        "work_0",
+        "work_1",
+        "work_2",
+        "work_3"
+      ],
+      "duration_ms": [
+        200,
+        180,
+        140,
+        220
+      ],
+      "loop": true
+    },
+    "pray": {
+      "frames": [
+        "pray_0",
+        "pray_1",
+        "pray_2",
+        "pray_3"
+      ],
+      "duration_ms": [
+        280,
+        200,
+        240,
+        220
+      ],
+      "loop": true
+    }
+  }
+}

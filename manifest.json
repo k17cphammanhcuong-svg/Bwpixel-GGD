@@ -10,13 +10,13 @@
   "icons": [
     {
       "src": "./assets/island/shrine.png",
-      "sizes": "192x192",
+      "sizes": "210x208",
       "type": "image/png",
       "purpose": "any"
     },
     {
       "src": "./assets/island/wonder.png",
-      "sizes": "512x512",
+      "sizes": "135x230",
       "type": "image/png",
       "purpose": "any"
     }

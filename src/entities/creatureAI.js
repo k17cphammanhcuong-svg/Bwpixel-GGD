@@ -55,9 +55,19 @@ const CUB_WALK_L_CALM = [5, 6, 7];
 const CUB_WALK_L_RUN = [4, 5, 6, 7];
 const CUB_DOWN_L = [0, 1];
 const CUB_DOWN_R = [2, 3];
-const CUB_UP_L = [4, 5];
-const CUB_UP_R = [6, 7];
+const CUB_UP_L = [6, 7];
+const CUB_UP_R = [4, 5];
+const ADULT_DOWN_L = [0, 1];
+const ADULT_DOWN_R = [2, 3];
+const ADULT_UP_WALK = [4, 5, 6]; // Skips mirrored r0c7 to prevent mid-walk tail/body flip pop
 const CUB_WONDER_COLS = [0, 1, 3]; // Skips abrupt sitting frame col 2
+const ACTION_SHEET_COLS = 4;
+const ACTION_SHEET_ROWS = 5;
+const ACTION_ROW_SIT = 0;
+const ACTION_ROW_RUN = 1;
+const ACTION_ROW_CAST = 2;
+const ACTION_ROW_SLAPPED = 3;
+const ACTION_ROW_PETTED = 4;
 const WALK_SPEED = 66;
 const MIN_WEIGHT = 5;
 const MAX_WEIGHT = 100;
@@ -393,6 +403,10 @@ export class CreatureAISystem {
       stunTimer: 0,
       feedbackType: null,
       feedbackTimer: 0,
+      actionSheetRow: -1,
+      actionSheetFrame: 0,
+      actionSheetTimer: 0,
+      _prevActionRow: -1,
       learnSign: null,
       learnSignTimer: 0,
       // BDI Cognitive Engine & 3-Mode Divine Leash (Black & White 1 & 2 inspired)
@@ -1655,6 +1669,8 @@ export class CreatureAISystem {
     c.phase = 'wander';
     c.currentAction = null;
     c.fetchResId = null;
+    c.actionSheetRow = -1;
+    c._prevActionRow = -1;
     c.stateTimer = 2.6 + Math.random() * 1.8;
   }
 
@@ -1890,11 +1906,13 @@ export class CreatureAISystem {
       c.leash.tension = 0;
     }
 
-    // Stunned state (after Slap)
+    // Stunned state (after Slap — uses action sheet row 3 slapped, fallback wonder)
     if (c.phase === 'stunned') {
       c.stunTimer -= dt;
       this._setWonderAnim(c, dt, 4.8);
+      this._setActionAnim(c, ACTION_ROW_SLAPPED, dt, 6.0);
       if (c.stunTimer <= 0) {
+        c.actionSheetRow = -1;
         this._enterWander(c);
       }
       return;
@@ -2052,6 +2070,7 @@ export class CreatureAISystem {
         const hand = gameState.godHand;
         if (hand.visible) c.facingSign = hand.x >= c.x ? 1 : -1;
         this._setWonderAnim(c, dt, 3.2);
+        this._setActionAnim(c, ACTION_ROW_SIT, dt, 3.2);
         c.feedbackType = 'beg';
         c.feedbackTimer = 0.25;
       } else {
@@ -2097,6 +2116,7 @@ export class CreatureAISystem {
       } else {
         this._setAnim(c, 2, 0, dt, 8.0);
       }
+      this._setActionAnim(c, ACTION_ROW_CAST, dt, 6.2);
       c.feedbackType = 'mini_miracle';
       c.feedbackTimer = 0.3;
       if (!c.actionDone && c.stateTimer < 0.85) {
@@ -2399,25 +2419,18 @@ export class CreatureAISystem {
         const cols = sign < 0 ? CUB_DOWN_L : CUB_DOWN_R;
         this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
       } else {
-        this._setAnim(c, 0, 0, dt, isIdlePose ? 0 : fps);
-        if (isIdlePose) c.animFrame = 0;
+        const cols = sign < 0 ? ADULT_DOWN_L : ADULT_DOWN_R;
+        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.8 : 5.2, isIdlePose);
       }
-      return;
-    }
-
-    if (c.facingDir === 'up') {
+    } else if (c.facingDir === 'up') {
       if (isCub) {
         const cols = sign < 0 ? CUB_UP_L : CUB_UP_R;
         this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
       } else {
-        this._setAnim(c, 0, 4, dt, isIdlePose ? 0 : fps);
-        if (isIdlePose) c.animFrame = 0;
+        this._setAnimSeq(c, 0, ADULT_UP_WALK, dt, isUrgent ? 6.8 : 5.2, isIdlePose);
       }
-      return;
-    }
-
-    // Horizontal walk: Right (cols 0..3) / Left (cols 4..7)
-    if (isCub) {
+    } else if (isCub) {
+      // Horizontal walk: Right (cols 0..3) / Left (cols 4..7)
       const cols =
         c.facingDir === 'right'
           ? isUrgent
@@ -2432,6 +2445,14 @@ export class CreatureAISystem {
       this._setAnim(c, 1, colOffset, dt, isIdlePose ? 0 : isUrgent ? 9.0 : 6.8);
       if (isIdlePose) c.animFrame = 0;
     }
+
+    if (c.happyTimer > 0 && c.feedbackType === 'pet') {
+      this._setActionAnim(c, ACTION_ROW_PETTED, dt, 6.2);
+    } else if (isIdlePose) {
+      this._setActionAnim(c, ACTION_ROW_SIT, dt, 2.8);
+    } else if (isUrgent) {
+      this._setActionAnim(c, ACTION_ROW_RUN, dt, 8.8);
+    }
   }
 
   _setWonderAnim(c, dt, fps) {
@@ -2445,6 +2466,8 @@ export class CreatureAISystem {
   _setAnimSeq(c, row, cols, dt, fps, isIdlePose) {
     c.animRow = row;
     c.animColOffset = 0;
+    c._prevActionRow = c.actionSheetRow;
+    c.actionSheetRow = -1;
     if (isIdlePose) {
       c.animFrame = cols[0];
       return;
@@ -2456,8 +2479,25 @@ export class CreatureAISystem {
   _setAnim(c, row, colOffset, dt, fps) {
     c.animRow = row;
     c.animColOffset = colOffset;
+    c._prevActionRow = c.actionSheetRow;
+    c.actionSheetRow = -1;
     c.animTimer += dt * fps;
     c.animFrame = Math.floor(c.animTimer) % 4;
+  }
+
+  _setActionAnim(c, row, dt, fps) {
+    const prevRow = c.actionSheetRow >= 0 ? c.actionSheetRow : c._prevActionRow;
+    if (prevRow !== row) {
+      c.actionSheetRow = row;
+      c._prevActionRow = row;
+      c.actionSheetTimer = 0;
+      c.actionSheetFrame = 0;
+    } else {
+      c.actionSheetRow = row;
+      c._prevActionRow = row;
+      c.actionSheetTimer += dt * fps;
+      c.actionSheetFrame = Math.floor(c.actionSheetTimer) % ACTION_SHEET_COLS;
+    }
   }
 
   /**
@@ -2544,16 +2584,84 @@ export class CreatureAISystem {
     }
     ctx.restore();
 
-    // 2. White Wolf sprite frame scaled smoothly by c.growth (cub 4-legged -> towering Titan 2-legged)
-    const img = gameState.assets.images[c.spriteKey] || gameState.assets.images.snow_wolf;
+    // 2. White/Evil Wolf sprite frame scaled smoothly by c.growth (action sheet -> master sheet fallback)
+    const isEvilWolf = alignment <= -25 || arch === CREATURE_ARCHETYPE.TYRANT;
+    const masterKey = isEvilWolf
+      ? c.wolfForm === 'twoLegged'
+        ? 'snow_wolf_evil'
+        : 'snow_wolf_evil_cub'
+      : c.spriteKey;
+    const img =
+      gameState.assets.images[masterKey] ||
+      gameState.assets.images[c.spriteKey] ||
+      gameState.assets.images.snow_wolf;
+    const actionKey = isEvilWolf ? 'wolf_evil_actions' : 'wolf_good_actions';
+    const actionImg =
+      gameState.assets.images[actionKey] || gameState.assets.images.wolf_good_actions;
+    const activeActionRow =
+      c.happyTimer > 0 &&
+      c.feedbackType === 'pet' &&
+      c.phase !== 'stunned' &&
+      c.phase !== 'sleep' &&
+      c.phase !== 'eat_fed' &&
+      c.phase !== 'mini_miracle'
+        ? ACTION_ROW_PETTED
+        : c.actionSheetRow;
+    const useActionSheet =
+      activeActionRow >= 0 &&
+      activeActionRow < ACTION_SHEET_ROWS &&
+      Boolean(actionImg && actionImg.complete && actionImg.naturalWidth > 0);
     const drawX = Math.round(c.x);
     const drawY = Math.round(c.y - happyBounce + sadDroop);
 
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
     ctx.translate(drawX, drawY);
     ctx.scale(c.scaleX, c.scaleY);
 
-    if (img && img.complete && img.naturalWidth > 0) {
+    if (useActionSheet) {
+      const cellW = actionImg.naturalWidth / ACTION_SHEET_COLS;
+      const cellH = actionImg.naturalHeight / ACTION_SHEET_ROWS;
+      const col =
+        activeActionRow === ACTION_ROW_PETTED && c.actionSheetRow !== ACTION_ROW_PETTED
+          ? Math.floor(t * 6.2) % ACTION_SHEET_COLS
+          : Math.max(0, Math.min(ACTION_SHEET_COLS - 1, c.actionSheetFrame || 0));
+      const sx = Math.round(col * cellW);
+      const sy = Math.round(activeActionRow * cellH);
+      const dstW = Math.round(c.renderW);
+      const dstH = Math.round(c.renderH);
+      // Action sheets use anchorY = 121/128 matching the master sheet baseline.
+      const footPad = Math.round(dstH * ((128 - 121) / 128));
+      const dstX = Math.round(-dstW * 0.5);
+      const dstY = Math.round(-dstH + footPad);
+      const flipX = c.facingSign < 0 ? -1 : 1;
+      ctx.save();
+      if (flipX < 0) ctx.scale(-1, 1);
+      ctx.drawImage(
+        actionImg,
+        sx,
+        sy,
+        Math.round(cellW),
+        Math.round(cellH),
+        dstX,
+        dstY,
+        dstW,
+        dstH
+      );
+      ctx.restore();
+
+      if (alignment >= 35 || arch === CREATURE_ARCHETYPE.GUARDIAN) {
+        ctx.fillStyle = 'rgba(255, 250, 195, 0.13)';
+        ctx.beginPath();
+        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (alignment <= -35 || arch === CREATURE_ARCHETYPE.TYRANT) {
+        ctx.fillStyle = 'rgba(220, 30, 60, 0.16)';
+        ctx.beginPath();
+        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    } else if (img && img.complete && img.naturalWidth > 0) {
       // Dynamic cell size prevents mis-cropping if a stale SW cache serves a different sheet resolution.
       const cellW = img.naturalWidth / SHEET_COLS;
       const cellH = img.naturalHeight / SHEET_ROWS;

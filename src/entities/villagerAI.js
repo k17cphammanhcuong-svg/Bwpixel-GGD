@@ -1999,29 +1999,83 @@ export class VillagerAISystem {
     }
     ctx.restore();
 
-    // Villager sprite
-    const drawX = v.x;
-    const drawY = v.y - v.z + waterBob - walkBob + prayBob - celebrateBob;
-    const img = gameState.assets.images[v.spriteKey];
+    // Villager sprite (4x4 animated sheet with single-frame fallback)
+    const drawX = Math.round(v.x);
+    const drawY = Math.round(v.y - v.z + waterBob - walkBob + prayBob - celebrateBob);
+    const sheetKey = v.gender === 'female' ? 'villager_female_sheet' : 'villager_male_sheet';
+    const sheetImg = gameState.assets.images[sheetKey];
+    const hasSheet = Boolean(sheetImg && sheetImg.complete && sheetImg.naturalWidth > 0);
+    const img = hasSheet ? sheetImg : gameState.assets.images[v.spriteKey];
+    const distToTarget =
+      Number.isFinite(v.targetX) && Number.isFinite(v.targetY)
+        ? Math.hypot(v.targetX - v.x, v.targetY - v.y)
+        : 0;
+    const isMoving =
+      !v.grabbed &&
+      v.z === 0 &&
+      v.state !== VILLAGER_STATE.IDLE &&
+      v.state !== VILLAGER_STATE.SLEEP &&
+      v.state !== VILLAGER_STATE.GRABBED &&
+      (v.state === VILLAGER_STATE.FLEE || distToTarget > ARRIVE_DIST);
     const isWorking =
       !v.grabbed &&
       v.z === 0 &&
+      !isMoving &&
       (v.state === VILLAGER_STATE.FARM ||
         v.state === VILLAGER_STATE.GATHER_WOOD ||
         v.state === VILLAGER_STATE.GATHER_STONE ||
         v.state === VILLAGER_STATE.BUILD);
+    const isPraying =
+      !v.grabbed &&
+      v.z === 0 &&
+      !isMoving &&
+      (v.state === VILLAGER_STATE.PRAY || v.inWorshipCircle || v.celebrateTimer > 0);
     const danceSway = v.inWorshipCircle && !v.grabbed && v.z === 0 ? Math.sin(gameState.time * 6.5) * 0.14 : 0;
     const workTilt = isWorking ? Math.sin(v.walkPhase) * 0.11 : danceSway;
 
     ctx.save();
+    ctx.imageSmoothingEnabled = false;
     ctx.translate(drawX, drawY);
     if (v.angle !== 0 || workTilt !== 0) {
       ctx.rotate(v.angle + workTilt);
     }
     ctx.scale(v.scaleX * v.facing, v.scaleY);
 
-    if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, -v.renderW * 0.5, -v.renderH + 2, v.renderW, v.renderH);
+    const dstX = Math.round(-v.renderW * 0.5);
+    const dstY = Math.round(-v.renderH + 2);
+    const dstW = Math.round(v.renderW);
+    const dstH = Math.round(v.renderH);
+
+    if (hasSheet) {
+      // Sheet contract: 4 cols x 4 rows (128x160/cell): 0=idle, 1=walk, 2=work, 3=pray
+      const row = isPraying ? 3 : isWorking ? 2 : isMoving ? 1 : 0;
+      const speed =
+        row === 1
+          ? v.state === VILLAGER_STATE.FLEE
+            ? 10.5
+            : 7.2
+          : row === 2
+            ? 6.4
+            : row === 3
+              ? 4.6
+              : 2.2;
+      const phaseOffset = v.bobPhase || 0;
+      const col = Math.floor(gameState.time * speed + phaseOffset) % 4;
+      const cellW = sheetImg.naturalWidth / 4;
+      const cellH = sheetImg.naturalHeight / 4;
+      ctx.drawImage(
+        sheetImg,
+        Math.round(col * cellW),
+        Math.round(row * cellH),
+        Math.round(cellW),
+        Math.round(cellH),
+        dstX,
+        dstY,
+        dstW,
+        dstH
+      );
+    } else if (img && img.complete && img.naturalWidth > 0) {
+      ctx.drawImage(img, dstX, dstY, dstW, dstH);
     } else {
       // Crisp pixel fallback
       ctx.fillStyle = '#ffd9a8';

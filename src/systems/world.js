@@ -121,6 +121,16 @@ export class WorldSystem {
     // Pre-allocated render list (reused every frame, zero GC)
     this._renderList = [];
 
+    // Sacred Village Well decorative landmark (192x192 -> 60x60 exact 1:1 ratio, zero overlap with shrine/buildings)
+    this._sanctuaryWell = {
+      entityType: 'sanctuary_well',
+      x: 886,
+      y: 392,
+      renderW: 60,
+      renderH: 60,
+      radius: 26,
+    };
+
     // Pre-allocated event payloads (zero GC)
     this._deliveredPayload = { resource: null, building: null, x: 0, y: 0, amount: 12 };
     this._offeringPayload = { resource: null, building: null, mana: 0, alignmentDelta: 0 };
@@ -390,9 +400,19 @@ export class WorldSystem {
         if (valid.length >= 3) {
           for (let i = 0; i < valid.length; i++) {
             const vb = valid[i];
-            if (vb.type === 'boat' && (vb.x < 740 || vb.y < 890)) {
-              vb.x = 812;
-              vb.y = 912;
+            if (vb.type === 'boat') {
+              if (vb.x < 740 || vb.y < 890) {
+                vb.x = 812;
+                vb.y = 912;
+              }
+              vb.renderW = 72;
+              vb.renderH = 76;
+            } else if (vb.type === 'windmill') {
+              vb.renderW = 62;
+              vb.renderH = 96;
+            } else if (vb.type === 'wonder') {
+              vb.renderW = 64;
+              vb.renderH = 109;
             }
           }
           gameState.world.buildings = valid;
@@ -1018,8 +1038,8 @@ export class WorldSystem {
         spriteKey: 'boat',
         x: 812,
         y: 912,
-        renderW: 76,
-        renderH: 62,
+        renderW: 72,
+        renderH: 76,
         radius: 30,
         built: true,
         progress: 100,
@@ -2112,7 +2132,7 @@ export class WorldSystem {
     let nextDef = null;
 
     if (this._countBuildingType('windmill') === 0) {
-      nextDef = { type: 'windmill', spriteKey: 'windmill', w: 78, h: 86, r: 36 };
+      nextDef = { type: 'windmill', spriteKey: 'windmill', w: 62, h: 96, r: 34 };
     } else if (v.villagers.length >= v.housingCap - 1 && houses < 4) {
       nextDef = { type: 'house', spriteKey: 'house', w: 72, h: 78, r: 34 };
     } else if (this._countBuildingType('market') === 0 && houses >= 2) {
@@ -2124,7 +2144,7 @@ export class WorldSystem {
     } else if (this._countBuildingType('altar') === 0 && gameState.belief.totalBelief >= 110) {
       nextDef = { type: 'altar', spriteKey: 'altar', w: 78, h: 80, r: 36 };
     } else if (this._countBuildingType('wonder') === 0 && gameState.belief.totalBelief >= 220 && houses >= 3) {
-      nextDef = { type: 'wonder', spriteKey: 'wonder', w: 88, h: 92, r: 40 };
+      nextDef = { type: 'wonder', spriteKey: 'wonder', w: 64, h: 109, r: 38 };
     }
 
     if (!nextDef) return;
@@ -3121,6 +3141,8 @@ export class WorldSystem {
     const buildings = gameState.world.buildings;
     for (let i = 0; i < buildings.length; i++) list.push(buildings[i]);
 
+    if (this._sanctuaryWell) list.push(this._sanctuaryWell);
+
     const resources = gameState.world.resources;
     for (let i = 0; i < resources.length; i++) list.push(resources[i]);
 
@@ -3135,6 +3157,8 @@ export class WorldSystem {
       const item = list[i];
       if (item.entityType === 'building') {
         this._renderBuilding(ctx, item);
+      } else if (item.entityType === 'sanctuary_well') {
+        this._renderSanctuaryWell(ctx, item);
       } else if (item.entityType === 'villager') {
         if (this._villagerRenderer) {
           this._villagerRenderer.renderVillager(ctx, item);
@@ -3886,6 +3910,48 @@ export class WorldSystem {
       }
       ctx.restore();
     }
+  }
+
+  _renderSanctuaryWell(ctx, well) {
+    const align = gameState.belief.alignment || 0;
+    const isEvil = align <= -25;
+    const key = isEvil ? 'sanctuary_well_evil' : 'sanctuary_well';
+    const img = gameState.assets.images[key] || gameState.assets.images.sanctuary_well;
+    if (!img || !img.complete || img.naturalWidth === 0) return;
+
+    const sunDx = this.getSunShadowOffsetX();
+    const wx = Math.round(well.x);
+    const wy = Math.round(well.y);
+    const rw = Math.round(well.renderW);
+    const rh = Math.round(well.renderH);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(12, 28, 18, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(wx + sunDx * 0.7, wy + 2, well.radius * 1.05, well.radius * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Subtle sacred water shimmer aura around the well basin
+    const pulse = 0.5 + 0.5 * Math.sin(gameState.time * 2.8);
+    ctx.fillStyle = isEvil
+      ? `rgba(220, 48, 86, ${(0.08 + pulse * 0.08).toFixed(2)})`
+      : align >= 25
+        ? `rgba(255, 232, 130, ${(0.09 + pulse * 0.08).toFixed(2)})`
+        : `rgba(128, 245, 255, ${(0.08 + pulse * 0.07).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.ellipse(wx, wy - rh * 0.34, 18 + pulse * 3, 10 + pulse * 2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(img, Math.round(wx - rw * 0.5), Math.round(wy - rh + 4), rw, rh);
+
+    // Subtle twinkling pixel sparkle rising from the well
+    const mote = (gameState.time * 0.65) % 1;
+    const mx = Math.round(wx + Math.sin(gameState.time * 3.1) * 7);
+    const my = Math.round(wy - 22 - mote * 18);
+    ctx.fillStyle = isEvil ? 'rgba(255, 110, 128, 0.75)' : 'rgba(180, 252, 255, 0.8)';
+    ctx.fillRect(mx, my, 2, 2);
+    ctx.restore();
   }
 
   _renderBuilding(ctx, b) {
