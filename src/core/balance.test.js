@@ -19,6 +19,10 @@ import {
   getAlignmentTitle,
   getBuildingHoverSummary,
   getVillageMilestoneSummary,
+  computeOfferingReward,
+  createVillageWish,
+  checkWishFulfilled,
+  computeDayLighting,
 } from './balance.js';
 
 test('initial influence ring reaches starting farms and food sacks while keeping outer quarry outside', () => {
@@ -277,4 +281,45 @@ test('getBuildingHoverSummary, getAlignmentTitle, and getVillageMilestoneSummary
   assert.equal(summary.popText, '12/16');
   assert.equal(summary.year, 3);
 });
+
+test('Shrine Offerings, Prayer Scrolls, and 4-phase Day/Dusk/Night lighting work deterministically', () => {
+  const shrineOffer = computeOfferingReward('stone', false);
+  const altarOffer = computeOfferingReward('stone', true);
+  assert.equal(shrineOffer.mana, 28);
+  assert.equal(altarOffer.mana, 35);
+
+  const preview = computeDropPreviewAction({
+    grabbedType: 'resource',
+    grabbedKind: 'stone',
+    x: 805,
+    y: 468,
+    buildings: [{ type: 'shrine', built: true, x: 800, y: 465, radius: 42 }],
+    farms: [],
+    resources: [],
+    creature: null,
+  });
+  assert.equal(preview.active, true);
+  assert.equal(preview.kind, 'offer_shrine');
+  assert.equal(preview.label, '+28 Hiến Tế');
+
+  const winterWish = createVillageWish({ seasonName: 'winter', moisture: 0.7, matureTrees: 9, villageFood: 60, seed: 0 });
+  assert.equal(winterWish.kind, 'campfire');
+  assert.equal(checkWishFulfilled(winterWish.kind, 'campfire'), true);
+  assert.equal(checkWishFulfilled(winterWish.kind, 'rain'), false);
+
+  const dayLight = computeDayLighting(40);
+  const duskLight = computeDayLighting(94);
+  const nightLight = computeDayLighting(123);
+  assert.equal(dayLight.phase, 'day');
+  assert.equal(dayLight.nightAlpha, 0);
+  assert.equal(duskLight.phase, 'dusk');
+  assert.ok(duskLight.warmAlpha > 0.05);
+  assert.equal(nightLight.phase, 'night');
+  assert.ok(nightLight.starAlpha > 0.4);
+  assert.ok(nightLight.lanternAlpha > 0.25);
+
+  assert.ok(getWorldBannerInfo('synergy_steam').text.includes('Hơi Nước'));
+  assert.ok(getWorldBannerInfo('wish_completed', { title: 'Hiến Tế', belief: 28 }).text.includes('28'));
+});
+
 

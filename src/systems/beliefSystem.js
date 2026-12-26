@@ -24,6 +24,8 @@ export class BeliefSystem {
     this._onAlignmentChanged = this._onAlignmentChanged.bind(this);
     this._onGodHandThrow = this._onGodHandThrow.bind(this);
     this._onFearBelief = this._onFearBelief.bind(this);
+    this._onOffering = this._onOffering.bind(this);
+    this._onWishCompleted = this._onWishCompleted.bind(this);
   }
 
   destroy() {
@@ -48,6 +50,8 @@ export class BeliefSystem {
       eventBus.on('ALIGNMENT_CHANGED', this._onAlignmentChanged),
       eventBus.on('godhand:throw', this._onGodHandThrow),
       eventBus.on('MIRACLE_FEAR_BELIEF', this._onFearBelief),
+      eventBus.on('village:offering', this._onOffering),
+      eventBus.on('WORLD_WISH_COMPLETED', this._onWishCompleted),
     ];
   }
 
@@ -69,6 +73,18 @@ export class BeliefSystem {
   _onFearBelief(payload) {
     const amount = payload && payload.amount ? payload.amount : 8;
     this.addBelief(amount);
+  }
+
+  _onOffering(payload) {
+    if (!payload) return;
+    if (payload.mana > 0) this.addBelief(payload.mana);
+    if (payload.alignmentDelta) this.shiftAlignment(payload.alignmentDelta);
+  }
+
+  _onWishCompleted(payload) {
+    const amount = payload && payload.belief ? payload.belief : 26;
+    this.addBelief(amount);
+    this.shiftAlignment(4);
   }
 
   addBelief(amount) {

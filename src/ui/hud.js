@@ -31,6 +31,7 @@ const GUIDE_ROWS = [
   ['Z/V', 'Lửa', '(20)', '#ff8a65'],
   ['@/+', 'Ăn', '(18)', '#ffd54f'],
   ['S', 'Lành', '(16)', '#69f0ae'],
+  ['△', 'Rừng', '(14)', '#76ff03'],
 ];
 
 export class HudUI {
@@ -140,6 +141,9 @@ export class HudUI {
           this._showBannerFrom(`event_${p.type}`, p);
         }
       }),
+      eventBus.on('WORLD_WISH_COMPLETED', (p) => this._showBannerFrom('wish_completed', p)),
+      eventBus.on('MIRACLE_SYNERGY_STEAM', (p) => this._showBannerFrom('synergy_steam', p)),
+      eventBus.on('MIRACLE_SYNERGY_BLOOM', (p) => this._showBannerFrom('synergy_bloom', p)),
       eventBus.on('CREATURE_EVOLVED', (p) => this._showBannerFrom('wolf_evolved', p)),
       eventBus.on('CREATURE_GROWTH_STAGE', (p) => this._showBannerFrom('wolf_evolved', p)),
       eventBus.on('CREATURE_ARCHETYPE_CHANGED', (p) => this._showBannerFrom('wolf_archetype', p)),
@@ -478,7 +482,7 @@ export class HudUI {
     const toastY =
       width < 680
         ? this._showGuide
-          ? this._helpRect.y + this._helpRect.h + 142
+          ? this._helpRect.y + this._helpRect.h + 160
           : padY + 76
         : padY + 42;
     if (!gameState.paused && this._banner.active) {
@@ -739,6 +743,7 @@ export class HudUI {
       season: gameState.season,
       villagersCount: v.villagers.length,
       housingCap: v.housingCap || 8,
+      wishesFulfilled: v.wishesFulfilled || 0,
     });
 
     ctx.font = 'bold 11px monospace';
@@ -754,7 +759,7 @@ export class HudUI {
     const wonderMark = milestone.wonderBuilt ? '  ★ Kỳ Quan' : '';
     this._drawShadowText(
       ctx,
-      `Công trình: ${milestone.landmarksBuilt}/${milestone.landmarksTotal}${wonderMark}`,
+      `Công trình: ${milestone.landmarksBuilt}/${milestone.landmarksTotal}  •  Thỉnh cầu: ${milestone.wishesFulfilled}${wonderMark}`,
       x + w * 0.5,
       y + 70,
       '#fff8e1'
@@ -864,7 +869,7 @@ export class HudUI {
 
   _renderGestureGuideCard(ctx, x, y) {
     const w = 160;
-    const h = 130;
+    const h = 148;
     this._drawBevelPanel(ctx, x, y, w, h, 'rgba(255, 232, 163, 0.58)', 'rgba(13, 27, 42, 0.88)', true);
 
     ctx.font = 'bold 11px monospace';
@@ -882,12 +887,12 @@ export class HudUI {
 
     ctx.textAlign = 'left';
     ctx.font = '10px monospace';
-    this._drawShadowText(ctx, 'Chuột phải/Esc: Hủy', x + 10, y + 87, '#b0bec5');
+    this._drawShadowText(ctx, 'Chuột phải/Esc: Hủy', x + 10, y + 105, '#b0bec5');
 
     // Tiny Reset save button inside '?' card (keeps main HUD completely clean)
     const r = this._resetRect;
     r.x = x + 10;
-    r.y = y + 101;
+    r.y = y + 119;
     r.w = 64;
     r.h = 19;
     this._drawBevelPanel(

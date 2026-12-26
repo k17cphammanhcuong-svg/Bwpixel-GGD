@@ -88,7 +88,12 @@ export class AudioSystem {
         else if (p.type === 'fire') this.playFire();
         else if (p.type === 'food') this.playChime(NOTE.E5, NOTE.G5);
         else if (p.type === 'heal') this.playHeal();
+        else if (p.type === 'forest') this.playForest();
       }),
+      eventBus.on('MIRACLE_SYNERGY_STEAM', () => this.playFanfare()),
+      eventBus.on('MIRACLE_SYNERGY_BLOOM', () => this.playFanfare()),
+      eventBus.on('village:offering', () => this.playOffering()),
+      eventBus.on('WORLD_WISH_COMPLETED', () => this.playWonderFanfare()),
       eventBus.on('GODHAND_CALL_WOLF', () => this.playCallWolf()),
       eventBus.on('WORLD_THUNDER', () => this.playThunder()),
       eventBus.on('WORLD_BOAT_BELL', () => this.playBoatBell()),
@@ -390,6 +395,21 @@ export class AudioSystem {
     this._tone('triangle', NOTE.E5, NOTE.E5, 0.16, 0.055, 0.07);
     this._tone('triangle', NOTE.G5, NOTE.G5, 0.18, 0.06, 0.14);
     this._tone('sine', NOTE.C6, NOTE.C6 * 1.02, 0.26, 0.055, 0.21);
+  }
+
+  playForest() {
+    // Organic blooming pentatonic rustle + rising leafy chime (D4 -> G4 -> A4 -> D5 -> G5)
+    this._noise(0.24, 'bandpass', 1400, 2200, 0.032, 0, 1.4);
+    this._tone('triangle', NOTE.D4, NOTE.G4, 0.14, 0.05, 0);
+    this._tone('triangle', NOTE.G4, NOTE.A4, 0.14, 0.052, 0.07);
+    this._tone('sine', NOTE.D5, NOTE.G5, 0.22, 0.055, 0.15);
+  }
+
+  playOffering() {
+    // Sacred golden altar harmonic chord (C5 -> G5 -> C6)
+    this._tone('sine', NOTE.C5, NOTE.C5, 0.2, 0.055, 0);
+    this._tone('triangle', NOTE.G5, NOTE.G5, 0.22, 0.055, 0.06);
+    this._tone('sine', NOTE.C6, NOTE.C6 * 1.01, 0.3, 0.06, 0.13);
   }
 
   playCallWolf() {

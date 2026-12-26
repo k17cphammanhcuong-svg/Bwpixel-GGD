@@ -141,11 +141,22 @@ export class VillagerAISystem {
             v.targetY = v.y + ny * 120;
             v.needIcon = 'scared';
             panicked++;
-          } else if (payload.type === 'rain' || payload.type === 'food' || payload.type === 'heal') {
+          } else if (
+            payload.type === 'rain' ||
+            payload.type === 'food' ||
+            payload.type === 'heal' ||
+            payload.type === 'forest'
+          ) {
             v.faith = Math.min(100, v.faith + (payload.type === 'heal' ? 18 : 14));
             v.celebrateTimer = 2.0;
             const sparkColor =
-              payload.type === 'food' ? '#ffd54f' : payload.type === 'heal' ? '#69f0ae' : '#80f5ff';
+              payload.type === 'food'
+                ? '#ffd54f'
+                : payload.type === 'heal'
+                  ? '#69f0ae'
+                  : payload.type === 'forest'
+                    ? '#76ff03'
+                    : '#80f5ff';
             this.world.spawnSpark(v.x, v.y - 34, sparkColor);
             if (payload.type === 'food' && v.hunger >= 35) {
               v.hunger = Math.max(0, v.hunger - 35);

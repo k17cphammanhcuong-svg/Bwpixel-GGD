@@ -354,6 +354,24 @@ export function computeDropPreviewAction(params, out = null) {
       }
     }
 
+    // 4. Divine Offering / Tribute at built Shrine or Altar (Black & White inspired!)
+    if (Array.isArray(buildings)) {
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (b.built && (b.type === 'shrine' || b.type === 'altar') && Math.hypot(x - b.x, y - b.y) <= 95) {
+          const reward = computeOfferingReward(grabbedKind, b.type === 'altar');
+          res.active = true;
+          res.kind = 'offer_shrine';
+          res.label = `+${reward.mana} Hiến Tế`;
+          res.color = '#e1bee7';
+          res.targetX = b.x;
+          res.targetY = b.y;
+          res.radius = (b.radius || 38) * 1.4;
+          return res;
+        }
+      }
+    }
+
     return res;
   }
 
@@ -492,7 +510,167 @@ export function getWorldBannerInfo(kind, payload = {}) {
     };
     return labels[payload.type] || null;
   }
+  if (kind === 'wish_completed') {
+    return {
+      text: `Đáp Ứng Thỉnh Cầu: ${payload.title || 'Nguyện Ước'} (+${payload.belief || 28} Mana)`,
+      color: '#ffe885',
+    };
+  }
+  if (kind === 'synergy_steam') {
+    return {
+      text: 'Hơi Nước Màu Mỡ! Ruộng xanh tốt (+10 Mana)',
+      color: '#b2ebf2',
+    };
+  }
+  if (kind === 'synergy_bloom') {
+    return {
+      text: 'Đại Rừng Sinh Sôi! (+12 Mana)',
+      color: '#b9f6ca',
+    };
+  }
   return null;
+}
+
+/**
+ * Computes Belief/Mana & Alignment reward for sacrificing a resource at the Shrine or Altar.
+ */
+export function computeOfferingReward(resourceKind, isAltar = false) {
+  const baseMana = resourceKind === 'stone' ? 28 : resourceKind === 'food' ? 24 : 22;
+  const mana = isAltar ? Math.round(baseMana * 1.25) : baseMana;
+  return {
+    mana,
+    alignmentDelta: 3,
+  };
+}
+
+/**
+ * Generates an optional Black & White-inspired Village Prayer Scroll wish suited to current world state.
+ */
+export function createVillageWish({ seasonName = 'spring', moisture = 0.6, matureTrees = 8, villageFood = 55, seed = 0 }) {
+  const candidates = [];
+  if (seasonName === 'winter') {
+    candidates.push({
+      kind: 'campfire',
+      title: 'Đốt Lửa Sưởi Ấm',
+      hint: 'Vẽ Lửa (Z/V) lên đất trống',
+      rewardBelief: 30,
+      accent: '#ffab91',
+    });
+  }
+  if (moisture < 0.55 || seasonName === 'summer') {
+    candidates.push({
+      kind: 'rain',
+      title: 'Cầu Mưa Cho Ruộng',
+      hint: 'Vẽ Mưa (O) tưới đồng ruộng',
+      rewardBelief: 28,
+      accent: '#80f5ff',
+    });
+  }
+  if (matureTrees <= 7 || seasonName === 'spring') {
+    candidates.push({
+      kind: 'forest',
+      title: 'Ươm Mầm Rừng Xanh',
+      hint: 'Vẽ Rừng (△) trồng thêm cây',
+      rewardBelief: 28,
+      accent: '#76ff03',
+    });
+  }
+  if (villageFood < 45) {
+    candidates.push({
+      kind: 'granary',
+      title: 'Tiếp Tế Kho Lương',
+      hint: 'Thả tài nguyên vào Kho Lương',
+      rewardBelief: 26,
+      accent: '#ffd54f',
+    });
+  }
+  candidates.push(
+    {
+      kind: 'offering',
+      title: 'Hiến Tế Đền Thờ',
+      hint: 'Thả gỗ/đá/lương vào Đền Thờ',
+      rewardBelief: 28,
+      accent: '#e1bee7',
+    },
+    {
+      kind: 'pet_wolf',
+      title: 'Vỗ Về Thần Thú',
+      hint: 'Xoa đầu hoặc cho Sói Trắng ăn',
+      rewardBelief: 26,
+      accent: '#ff80ab',
+    }
+  );
+
+  const idx = Math.abs(Math.floor(seed)) % candidates.length;
+  return candidates[idx];
+}
+
+/**
+ * Checks whether an incoming gameplay event fulfills the active Village Prayer Scroll.
+ */
+export function checkWishFulfilled(activeWishKind, eventKind) {
+  if (!activeWishKind || !eventKind) return false;
+  return activeWishKind === eventKind;
+}
+
+/**
+ * Computes rich 4-phase Day/Dawn/Dusk/Night atmospheric lighting from cyclic time (period = 150s).
+ * Writes into optional `out` object to avoid per-frame allocations.
+ */
+export function computeDayLighting(timeSec, out = null) {
+  const res = out || {
+    phase: 'day',
+    nightAlpha: 0,
+    warmAlpha: 0,
+    warmColor: 'rgba(255, 160, 86, 0)',
+    lanternAlpha: 0,
+    starAlpha: 0,
+  };
+  const cycle = ((Number.isFinite(timeSec) ? timeSec : 0) % 150) / 150; // 0..1
+
+  // 0.00..0.10 Dawn, 0.10..0.56 Day, 0.56..0.70 Golden Dusk, 0.70..0.94 Night, 0.94..1.00 Pre-Dawn
+  let night = 0;
+  let warm = 0;
+  let phase = 'day';
+  let warmColor = 'rgba(255, 160, 86, 0)';
+
+  if (cycle < 0.1) {
+    phase = 'dawn';
+    const k = Math.sin((cycle / 0.1) * Math.PI);
+    warm = k * 0.095;
+    night = (1 - cycle / 0.1) * 0.12;
+    warmColor = `rgba(255, 190, 148, ${warm.toFixed(3)})`;
+  } else if (cycle < 0.56) {
+    phase = 'day';
+    warm = 0;
+    night = 0;
+  } else if (cycle < 0.7) {
+    phase = 'dusk';
+    const t = (cycle - 0.56) / 0.14;
+    warm = Math.sin(t * Math.PI) * 0.14;
+    night = Math.max(0, (t - 0.45) / 0.55) * 0.13;
+    warmColor = `rgba(255, 138, 66, ${warm.toFixed(3)})`;
+  } else if (cycle < 0.94) {
+    phase = 'night';
+    const t = (cycle - 0.7) / 0.24;
+    const bell = Math.sin(t * Math.PI);
+    night = 0.13 + bell * 0.06;
+    warm = 0;
+  } else {
+    phase = 'dawn';
+    const t = (cycle - 0.94) / 0.06;
+    night = 0.13 * (1 - t * 0.2);
+    warm = t * 0.04;
+    warmColor = `rgba(255, 184, 140, ${warm.toFixed(3)})`;
+  }
+
+  res.phase = phase;
+  res.nightAlpha = Math.max(0, Math.min(0.19, night));
+  res.warmAlpha = warm;
+  res.warmColor = warmColor;
+  res.lanternAlpha = Math.max(0, Math.min(0.42, (night + warm * 0.55) * 2.1));
+  res.starAlpha = night > 0.09 ? Math.min(0.88, (night - 0.09) * 8.5) : 0;
+  return res;
 }
 
 export const LANDMARK_TYPES = Object.freeze([
@@ -564,7 +742,7 @@ export function getBuildingHoverSummary(building, villageFood = 0) {
   const meta = {
     shrine: {
       title: 'Đền Thờ',
-      detail: 'Nguồn Niềm Tin & mở rộng Vùng Ảnh Hưởng',
+      detail: 'Thả tài nguyên để Hiến Tế (+Mana) & mở rộng Vùng Ảnh Hưởng',
       color: '#80f5ff',
     },
     granary: {
@@ -599,7 +777,7 @@ export function getBuildingHoverSummary(building, villageFood = 0) {
     },
     altar: {
       title: 'Tế Đàn',
-      detail: 'Tự động sinh Niềm Tin định kỳ quanh đền',
+      detail: 'Hiến tế nhận +25% Mana & tự sinh Niềm Tin định kỳ',
       color: '#b3e5fc',
     },
     wonder: {
@@ -642,7 +820,15 @@ export function getBuildingHoverSummary(building, villageFood = 0) {
 /**
  * Aggregates clean non-RPG village chronicle stats for the Pause modal / Wonder milestone view.
  */
-export function getVillageMilestoneSummary({ buildings, alignment, creature, season, villagersCount, housingCap }) {
+export function getVillageMilestoneSummary({
+  buildings,
+  alignment,
+  creature,
+  season,
+  villagersCount,
+  housingCap,
+  wishesFulfilled = 0,
+}) {
   const bonuses = computeLandmarkBonuses(buildings);
   const deity = getAlignmentTitle(alignment);
   const wolf = getWolfPersonalitySummary(creature);
@@ -654,6 +840,7 @@ export function getVillageMilestoneSummary({ buildings, alignment, creature, sea
     landmarksBuilt: bonuses.landmarksBuilt,
     landmarksTotal: bonuses.landmarksTotal,
     wonderBuilt: bonuses.hasWonder,
+    wishesFulfilled: Math.max(0, Math.floor(wishesFulfilled || 0)),
     wolfTitle: `${wolf.stageLabel} • ${wolf.archetypeLabel}`,
     wolfColor: wolf.accentColor,
   };

@@ -258,6 +258,20 @@ export function createInitialGameState() {
         x: WORLD_WIDTH - 190,
         y: WORLD_HEIGHT - 125,
       },
+      // Pre-allocated optional Village Prayer Scroll (iconic Black & White golden wish scroll)
+      wish: {
+        active: false,
+        kind: null,
+        title: '',
+        hint: '',
+        rewardBelief: 28,
+        accent: '#ffe082',
+        x: WORLD_WIDTH * 0.5,
+        y: WORLD_HEIGHT * 0.5 - 38,
+        timer: 0,
+        cooldown: 22,
+        seq: 0,
+      },
     },
     season: {
       index: 0,
@@ -281,6 +295,7 @@ export function createInitialGameState() {
       housingCap: 8,
       maxPop: 20,
       wolfTrust: 10, // -100 (deep dread) to +100 (beloved guardian)
+      wishesFulfilled: 0,
     },
     creature: null,
     belief: {

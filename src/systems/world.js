@@ -14,6 +14,10 @@ import {
   isPointInsideAnyFarm,
   getInfluenceRingColors,
   computeLandmarkBonuses,
+  computeOfferingReward,
+  createVillageWish,
+  checkWishFulfilled,
+  computeDayLighting,
   INFLUENCE_ASPECT_Y,
 } from '../core/balance.js';
 
@@ -119,12 +123,22 @@ export class WorldSystem {
 
     // Pre-allocated event payloads (zero GC)
     this._deliveredPayload = { resource: null, building: null, x: 0, y: 0, amount: 12 };
+    this._offeringPayload = { resource: null, building: null, mana: 0, alignmentDelta: 0 };
+    this._wishCompletedPayload = { kind: null, title: '', belief: 28 };
     this._buildCompletePayload = { building: null };
     this._landedPayload = { resource: null };
     this._splashPayload = { resource: null };
     this._seasonPayload = { index: 0, name: 'spring', year: 1, moisture: 0.7 };
     this._passiveBeliefPayload = { villager: null, amount: 2 };
     this._eventPhasePayload = { type: 'none', phase: 'calm' };
+    this._dayLight = {
+      phase: 'day',
+      nightAlpha: 0,
+      warmAlpha: 0,
+      warmColor: '',
+      lanternAlpha: 0,
+      starAlpha: 0,
+    };
 
     // Pre-allocated 7-point jagged lightning bolt buffer (ported from RPG proton_lightning.js)
     this._boltPts = [
@@ -142,7 +156,11 @@ export class WorldSystem {
     this._windmillTimer = 8;
     this._altarTimer = 10;
     this._mineTimer = 11;
+    this._smokeSpawnTimer = 0.5;
     this._pathStampCtx = null;
+
+    // Pre-allocated offering sky beam effect (zero GC)
+    this._offeringBeam = { active: false, x: 0, y: 0, timer: 0, maxTimer: 0.95, color: '#ffe082' };
 
     // Pre-allocated soft cloud shadows drifting slowly across the island (zero GC)
     this._clouds = [
@@ -151,6 +169,49 @@ export class WorldSystem {
       { x: 1180, y: 310, rx: 135, ry: 48, speed: 16 },
       { x: 460, y: 740, rx: 145, ry: 50, speed: 12 },
     ];
+
+    // Pre-allocated chimney smoke puffs rising from built houses/granary/market (zero GC)
+    this._smokePuffs = [];
+    for (let i = 0; i < 16; i++) {
+      this._smokePuffs.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: -14,
+        size: 4,
+        life: 0,
+        maxLife: 2.2,
+        color: 'rgba(236, 244, 248, 0.52)',
+      });
+    }
+
+    // Pre-allocated daytime butterflies over meadows/farms (zero GC)
+    const bflyColors = ['#ffe082', '#f48fb1', '#80deea', '#fff59d', '#ce93d8', '#a5d6a7'];
+    this._butterflies = [
+      { baseX: 790, baseY: 690, x: 790, y: 690, speed: 1.5, phase: 0.2, color: bflyColors[0] },
+      { baseX: 980, baseY: 700, x: 980, y: 700, speed: 1.8, phase: 1.6, color: bflyColors[1] },
+      { baseX: 1120, baseY: 660, x: 1120, y: 660, speed: 1.4, phase: 3.1, color: bflyColors[2] },
+      { baseX: 730, baseY: 470, x: 730, y: 470, speed: 1.6, phase: 4.2, color: bflyColors[3] },
+      { baseX: 880, baseY: 440, x: 880, y: 440, speed: 1.7, phase: 5.0, color: bflyColors[4] },
+      { baseX: 640, baseY: 540, x: 640, y: 540, speed: 1.3, phase: 2.4, color: bflyColors[5] },
+    ];
+
+    // Pre-allocated twinkling starlight reflections on surrounding ocean at night (zero GC)
+    this._seaStars = [];
+    for (let i = 0; i < 24; i++) {
+      const ang = (i / 24) * Math.PI * 2 + (i % 3) * 0.08;
+      const dist = 1.12 + (i % 4) * 0.14;
+      this._seaStars.push({
+        x: Math.round(WORLD_WIDTH * 0.5 + Math.cos(ang) * 640 * dist),
+        y: Math.round(WORLD_HEIGHT * 0.5 + Math.sin(ang) * 355 * dist),
+        phase: i * 1.17,
+        size: i % 3 === 0 ? 3 : 2,
+      });
+    }
+
+    // Pre-allocated offshore jumping fish water ripple (zero GC)
+    this._fishRipple = { active: false, x: 240, y: 840, timer: 0, maxTimer: 1.4, cooldown: 5.5 };
 
     // Pre-allocated nighttime firefly pool (zero GC)
     this._fireflies = [];
@@ -284,6 +345,9 @@ export class WorldSystem {
         if (typeof pv.wolfTrust === 'number' && Number.isFinite(pv.wolfTrust)) {
           gameState.village.wolfTrust = Math.max(-100, Math.min(100, Math.round(pv.wolfTrust)));
         }
+        if (typeof pv.wishesFulfilled === 'number' && Number.isFinite(pv.wishesFulfilled)) {
+          gameState.village.wishesFulfilled = Math.max(0, Math.floor(pv.wishesFulfilled));
+        }
       }
 
       if (parsed.belief && typeof parsed.belief === 'object') {
@@ -410,6 +474,7 @@ export class WorldSystem {
             stone: Math.max(0, Math.round(gameState.village.stone)),
             pop: gameState.village.villagers.length,
             wolfTrust: Math.max(-100, Math.min(100, Math.round(gameState.village.wolfTrust || 0))),
+            wishesFulfilled: Math.max(0, Math.floor(gameState.village.wishesFulfilled || 0)),
           },
           belief: {
             mana: Math.round(gameState.belief.mana),
@@ -547,6 +612,23 @@ export class WorldSystem {
           eventBus.emit('villager:pray', this._passiveBeliefPayload);
           eventBus.emit('WORLD_WONDER_COMPLETED', { building: b });
         }
+      }),
+      eventBus.on('MIRACLE_CAST', (p) => {
+        if (p && p.type) this._tryFulfillWish(p.type);
+      }),
+      eventBus.on('CAMPFIRE_CREATED', () => {
+        this._tryFulfillWish('campfire');
+      }),
+      eventBus.on('village:offering', () => {
+        this._tryFulfillWish('offering');
+      }),
+      eventBus.on('village:resourceDelivered', (p) => {
+        if (p && p.building && p.building.type === 'granary') {
+          this._tryFulfillWish('granary');
+        }
+      }),
+      eventBus.on('CREATURE_PETTED', () => {
+        this._tryFulfillWish('pet_wolf');
       })
     );
   }
@@ -1222,6 +1304,166 @@ export class WorldSystem {
     return regrown;
   }
 
+  /**
+   * Forest Miracle ('△') effect: regrows stumps/saplings in radius, plants 1-2 new trees on valid
+   * island turf, and blooms nearby farm crops. Synergy with Rain doubles growth & extra tree.
+   */
+  growForestInRadius(x, y, radius, isSynergy = false) {
+    const resources = gameState.world.resources;
+    let regrown = 0;
+    for (let i = 0; i < resources.length; i++) {
+      const r = resources[i];
+      if (r.kind !== 'wood' || r.grabbed) continue;
+      if (Math.hypot(r.x - x, r.y - y) <= radius) {
+        r.burning = false;
+        if (r.stage !== 'mature') {
+          r.stage = 'mature';
+          r.regrow = 1;
+          r.chopsLeft = BALANCE_CONFIG.TREE_CHOPS_TO_STUMP;
+          regrown++;
+        }
+        r.scaleX = 0.76;
+        r.scaleY = 1.28;
+        this.spawnSpark(r.x, r.y - 26, '#76ff03');
+      }
+    }
+
+    // Plant 1 (or 2 on Rain Synergy) fresh oak/pine tree(s) on valid open turf
+    let planted = 0;
+    const toPlant = isSynergy ? 2 : 1;
+    const buildings = gameState.world.buildings;
+    const farms = gameState.world.farms;
+    for (let p = 0; p < toPlant && resources.length < 24; p++) {
+      for (let attempt = 0; attempt < 14; attempt++) {
+        const ang = (attempt * 1.37 + p * 2.1 + gameState.time) % (Math.PI * 2);
+        const dist = 26 + ((attempt * 19) % Math.max(30, radius * 0.72));
+        const sx = x + Math.cos(ang) * dist;
+        const sy = y + Math.sin(ang) * dist * 0.68;
+        if (!this.isPointOnIsland(sx, sy)) continue;
+        if (this.isPointInWesternWater(sx, sy)) continue;
+        if (isPointInsideAnyFarm(sx, sy, farms, 30)) continue;
+
+        let blocked = false;
+        for (let bi = 0; bi < buildings.length; bi++) {
+          if (Math.hypot(sx - buildings[bi].x, sy - buildings[bi].y) < 62) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        for (let ri = 0; ri < resources.length; ri++) {
+          if (Math.hypot(sx - resources[ri].x, sy - resources[ri].y) < 36) {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          const kind = (resources.length + p) % 3 === 0 ? 'pine' : 'oak';
+          const tree = this.createResource(kind, sx, sy);
+          tree.scaleX = 0.55;
+          tree.scaleY = 1.35;
+          resources.push(tree);
+          this.spawnDust(sx, sy, 5, '#81c784');
+          planted++;
+          break;
+        }
+      }
+    }
+
+    // Bloom nearby farm plots
+    let bloomedFarms = 0;
+    for (let i = 0; i < farms.length; i++) {
+      const f = farms[i];
+      if (Math.hypot(f.x - x, f.y - y) <= radius + 60) {
+        f.growth = isSynergy ? 1.0 : Math.min(1.0, f.growth + 0.45);
+        f.wateredTimer = Math.max(f.wateredTimer, 20);
+        this.spawnSpark(f.x, f.y - 12, '#ccff90');
+        bloomedFarms++;
+      }
+    }
+    return { regrown, planted, bloomedFarms };
+  }
+
+  _tryFulfillWish(eventKind) {
+    const wish = gameState.world.wish;
+    if (!wish || !wish.active) return false;
+    if (!checkWishFulfilled(wish.kind, eventKind)) return false;
+
+    const beliefGain = wish.rewardBelief || 28;
+    const completedTitle = wish.title;
+    const completedKind = wish.kind;
+    wish.active = false;
+    wish.cooldown = 44;
+
+    gameState.village.wishesFulfilled = (gameState.village.wishesFulfilled || 0) + 1;
+
+    // Celebratory golden sparks & floating text at the Shrine scroll anchor
+    for (let i = 0; i < 8; i++) {
+      const ang = (i / 8) * Math.PI * 2;
+      this.spawnSpark(
+        wish.x + Math.cos(ang) * 28,
+        wish.y + Math.sin(ang) * 16,
+        i % 2 === 0 ? '#ffe082' : '#80f5ff'
+      );
+    }
+    this.spawnFloatingText(`+${beliefGain} Thỉnh Cầu!`, wish.x, wish.y - 16, '#ffe082');
+
+    this._wishCompletedPayload.kind = completedKind;
+    this._wishCompletedPayload.title = completedTitle;
+    this._wishCompletedPayload.belief = beliefGain;
+    eventBus.emit('WORLD_WISH_COMPLETED', this._wishCompletedPayload);
+    this._saveVillage();
+    return true;
+  }
+
+  _updatePrayerScroll(dt) {
+    const wish = gameState.world.wish;
+    if (!wish) return;
+    if (wish.active) {
+      wish.timer += dt;
+      // Keep scroll gently anchored above the Shrine (or Granary for granary wishes)
+      const anchor =
+        wish.kind === 'granary'
+          ? this.findBuildingByType('granary') || this.findBuildingByType('shrine')
+          : this.findBuildingByType('shrine');
+      if (anchor) {
+        wish.x = anchor.x;
+        wish.y = anchor.y - anchor.renderH - 22;
+      }
+      return;
+    }
+
+    wish.cooldown -= dt;
+    if (wish.cooldown <= 0) {
+      let matureTrees = 0;
+      const res = gameState.world.resources;
+      for (let i = 0; i < res.length; i++) {
+        if (res[i].kind === 'wood' && res[i].stage === 'mature') matureTrees++;
+      }
+      const nextWish = createVillageWish({
+        seasonName: gameState.season ? gameState.season.name : 'spring',
+        moisture: gameState.season ? gameState.season.moisture : 0.7,
+        villageFood: gameState.village.food,
+        matureTrees,
+        seed: wish.seq++,
+      });
+      const anchor =
+        nextWish.kind === 'granary'
+          ? this.findBuildingByType('granary') || this.findBuildingByType('shrine')
+          : this.findBuildingByType('shrine');
+      wish.active = true;
+      wish.kind = nextWish.kind;
+      wish.title = nextWish.title;
+      wish.hint = nextWish.hint;
+      wish.rewardBelief = nextWish.rewardBelief;
+      wish.accent = nextWish.accent;
+      wish.timer = 0;
+      wish.x = anchor ? anchor.x : WORLD_WIDTH * 0.5;
+      wish.y = anchor ? anchor.y - anchor.renderH - 22 : WORLD_HEIGHT * 0.5 - 48;
+      this.spawnSpark(wish.x, wish.y, '#ffe082');
+    }
+  }
+
   triggerCallRing(x, y) {
     const cr = gameState.world.callRing;
     cr.active = true;
@@ -1547,6 +1789,44 @@ export class WorldSystem {
       return true;
     }
 
+    // 3. Check built Shrine or Altar for Divine Offering (Hiến Tế -> instant Mana/Belief)
+    for (let i = 0; i < buildings.length; i++) {
+      const b = buildings[i];
+      if (!b.built || (b.type !== 'shrine' && b.type !== 'altar')) continue;
+      if (Math.hypot(r.x - b.x, r.y - b.y) <= DELIVERY_RADIUS + 14) {
+        const isAltar = b.type === 'altar';
+        const reward = computeOfferingReward(r.kind, isAltar);
+        const beamColor = isAltar ? '#ce93d8' : '#ffe082';
+
+        this._offeringBeam.active = true;
+        this._offeringBeam.x = b.x;
+        this._offeringBeam.y = b.y - 12;
+        this._offeringBeam.timer = 0.95;
+        this._offeringBeam.maxTimer = 0.95;
+        this._offeringBeam.color = beamColor;
+
+        this.spawnDust(b.x, b.y - 6, 8, beamColor);
+        this.spawnSpark(b.x, b.y - 42, beamColor);
+        this.spawnSpark(b.x - 16, b.y - 26, '#ffffff');
+        this.spawnSpark(b.x + 16, b.y - 26, '#80f5ff');
+        this.spawnFloatingText(
+          `+${reward.mana} Hiến Tế!`,
+          b.x,
+          b.y - b.renderH - 12,
+          beamColor
+        );
+
+        this._offeringPayload.resource = r;
+        this._offeringPayload.building = b;
+        this._offeringPayload.mana = reward.mana;
+        this._offeringPayload.alignmentDelta = reward.alignmentDelta;
+        eventBus.emit('village:offering', this._offeringPayload);
+
+        this._relocateResourceToOutskirts(r);
+        return true;
+      }
+    }
+
     return false;
   }
 
@@ -1725,6 +2005,8 @@ export class WorldSystem {
     this._updateDesireFlags(dt);
     this._updateKraken(dt);
     this._updateWhisper(dt);
+    this._updatePrayerScroll(dt);
+    this._updateAmbientLife(dt);
     this._updateWeather(dt);
     this._updateVillageExpansion(dt);
 
@@ -1965,9 +2247,86 @@ export class WorldSystem {
   }
 
   _getNightFactor() {
-    // Smooth gentle 110s day/dusk/night wave (0 = bright day, 1 = soft twilight night)
-    const wave = Math.sin((gameState.time / 110) * Math.PI * 2 - Math.PI * 0.5);
-    return Math.max(0, (wave - 0.15) / 0.85);
+    const dl = computeDayLighting(gameState.time, this._dayLight);
+    return Math.max(0, Math.min(1, dl.nightAlpha / 0.19));
+  }
+
+  _updateAmbientLife(dt) {
+    // 1. Offering sky beam decay
+    const beam = this._offeringBeam;
+    if (beam.active) {
+      beam.timer -= dt;
+      if (beam.timer <= 0) beam.active = false;
+    }
+
+    // 2. Chimney smoke puffs drifting up from built Houses / Granary / Market
+    this._smokeSpawnTimer -= dt;
+    if (this._smokeSpawnTimer <= 0) {
+      this._smokeSpawnTimer = 0.55;
+      const buildings = gameState.world.buildings;
+      const isEvil = gameState.belief.alignment <= -45;
+      for (let i = 0; i < buildings.length; i++) {
+        const b = buildings[i];
+        if (!b.built) continue;
+        if (b.type !== 'house' && b.type !== 'granary' && b.type !== 'market') continue;
+        if (Math.random() > 0.42) continue;
+        for (let s = 0; s < this._smokePuffs.length; s++) {
+          const puff = this._smokePuffs[s];
+          if (!puff.active) {
+            puff.active = true;
+            puff.x = b.x + (b.type === 'house' ? 12 : -8) + (Math.random() - 0.5) * 4;
+            puff.y = b.y - b.renderH + 14;
+            puff.vx = 5 + Math.random() * 5;
+            puff.vy = -12 - Math.random() * 6;
+            puff.size = 4;
+            puff.life = 2.1;
+            puff.maxLife = 2.1;
+            puff.color = isEvil ? 'rgba(92, 62, 96, 0.52)' : 'rgba(236, 244, 248, 0.52)';
+            break;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < this._smokePuffs.length; i++) {
+      const p = this._smokePuffs[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.size += dt * 2.4;
+    }
+
+    // 3. Daytime butterflies fluttering gently over farms & meadows
+    const t = gameState.time;
+    for (let i = 0; i < this._butterflies.length; i++) {
+      const bf = this._butterflies[i];
+      bf.x = bf.baseX + Math.sin(t * bf.speed + bf.phase) * 34;
+      bf.y = bf.baseY + Math.cos(t * bf.speed * 1.25 + bf.phase) * 18;
+    }
+
+    // 4. Occasional offshore jumping fish splash ripple
+    const fr = this._fishRipple;
+    if (fr.active) {
+      fr.timer += dt;
+      if (fr.timer >= fr.maxTimer) {
+        fr.active = false;
+        fr.cooldown = 6.5 + Math.random() * 6;
+      }
+    } else {
+      fr.cooldown -= dt;
+      if (fr.cooldown <= 0) {
+        const ang = Math.random() * Math.PI * 2;
+        fr.x = Math.round(WORLD_WIDTH * 0.5 + Math.cos(ang) * 710);
+        fr.y = Math.round(WORLD_HEIGHT * 0.5 + Math.sin(ang) * 415);
+        fr.timer = 0;
+        fr.active = true;
+      }
+    }
   }
 
   getSunShadowOffsetX() {
@@ -2019,21 +2378,6 @@ export class WorldSystem {
           shrine.y - shrine.renderH * 0.65,
           moteColor
         );
-      }
-    }
-
-    // Subtle chimney smoke puffs on built houses (soot-tinted when Evil)
-    if (Math.random() < dt * 1.8) {
-      const smokeColor =
-        gameState.belief.alignment <= -45
-          ? 'rgba(72,48,76,0.72)'
-          : 'rgba(235,240,245,0.65)';
-      const buildings = gameState.world.buildings;
-      for (let i = 0; i < buildings.length; i++) {
-        const b = buildings[i];
-        if (b.built && b.type === 'house' && Math.random() < 0.35) {
-          this.spawnDust(b.x + 14, b.y - b.renderH + 14, 1, smokeColor);
-        }
       }
     }
 
@@ -2689,9 +3033,9 @@ export class WorldSystem {
     const edgeSolid = `rgb(${r},${g},${b})`;
     const edgeZero = `rgba(${r},${g},${b},0)`;
 
-    // 1. Seamless infinite ocean background for wide zooms / ultra-wide screens
+    // 1. Seamless infinite ocean background for wide zooms / ultra-wide & tall portrait screens
     ctx.fillStyle = edgeSolid;
-    ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+    ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
 
     // 2. Cover-scaled pixel-art island_map.webp centered in WORLD_WIDTH x WORLD_HEIGHT
     const scale = Math.max(WORLD_WIDTH / mapImg.naturalWidth, WORLD_HEIGHT / mapImg.naturalHeight);
@@ -2804,12 +3148,14 @@ export class WorldSystem {
       }
     }
 
-    // 5b. Building-anchored Desire Flags & occasional Village Whispers
+    // 5b. Building-anchored Desire Flags, Village Whispers & Floating Prayer Scroll
     this._renderDesireFlags(ctx);
     this._renderWhisper(ctx);
+    this._renderPrayerScroll(ctx);
 
-    // 6. Dust, belief sparks, hearts, stun stars, raindrops & flames
+    // 6. Dust, belief sparks, hearts, stun stars, raindrops, flames & living ambient life
     this._renderParticles(ctx);
+    this._renderAmbientLife(ctx);
 
     // 6a. Pooled floating feedback texts (+Gỗ, +Lương, Thợ xây!, Mưa!, ...)
     this._renderFloatingTexts(ctx);
@@ -3041,35 +3387,183 @@ export class WorldSystem {
     ctx.restore();
   }
 
+  _renderPrayerScroll(ctx) {
+    const wish = gameState.world.wish;
+    if (!wish || !wish.active) return;
+
+    const bob = Math.round(Math.sin(gameState.time * 3.4) * 3.5);
+    const sx = Math.round(wish.x);
+    const sy = Math.round(wish.y + bob);
+    const pulse = 0.65 + 0.35 * Math.sin(gameState.time * 5.2);
+
+    ctx.save();
+    // Soft golden divine aura behind floating parchment scroll
+    ctx.fillStyle = `rgba(255, 224, 130, ${(0.22 * pulse).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(sx, sy, 16, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp pixel parchment scroll icon with wooden rollers
+    ctx.fillStyle = '#5d4037';
+    ctx.fillRect(sx - 9, sy - 8, 18, 3);
+    ctx.fillRect(sx - 9, sy + 5, 18, 3);
+    ctx.fillStyle = '#fff3c4';
+    ctx.fillRect(sx - 7, sy - 5, 14, 10);
+    ctx.fillStyle = '#d4a259';
+    ctx.fillRect(sx - 5, sy - 2, 10, 2);
+    ctx.fillRect(sx - 5, sy + 1, 7, 2);
+
+    // Compact readable wish tag directly above scroll (no UI clutter, world-anchored)
+    const label = `${wish.title} • ${wish.hint}`;
+    ctx.font = 'bold 10px monospace';
+    const textW = Math.max(94, label.length * 6.3 + 12);
+    const bx = Math.round(sx - textW * 0.5);
+    const by = sy - 30;
+    ctx.fillStyle = 'rgba(13, 27, 42, 0.86)';
+    ctx.fillRect(bx, by, textW, 17);
+    ctx.strokeStyle = wish.accent || '#ffe082';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(bx + 0.5, by + 0.5, textW - 1, 16);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff8e1';
+    ctx.fillText(label, sx, by + 9);
+    ctx.restore();
+  }
+
+  _renderAmbientLife(ctx) {
+    const t = gameState.time;
+    const dl = computeDayLighting(t, this._dayLight);
+
+    ctx.save();
+    // 1. Sacred Offering Sky Beam when player sacrifices a resource at Shrine/Altar
+    const beam = this._offeringBeam;
+    if (beam.active) {
+      const fade = Math.max(0, beam.timer / beam.maxTimer);
+      const bx = Math.round(beam.x);
+      const by = Math.round(beam.y);
+      ctx.globalAlpha = fade * 0.48;
+      ctx.fillStyle = beam.color;
+      ctx.fillRect(bx - 14, by - 220, 28, 224);
+      ctx.globalAlpha = fade * 0.82;
+      ctx.fillStyle = '#fffde7';
+      ctx.fillRect(bx - 5, by - 220, 10, 224);
+    }
+
+    // 2. Rising chimney smoke puffs
+    for (let i = 0; i < this._smokePuffs.length; i++) {
+      const p = this._smokePuffs[i];
+      if (!p.active) continue;
+      const ratio = Math.max(0, p.life / p.maxLife);
+      ctx.globalAlpha = ratio * 0.65;
+      ctx.fillStyle = p.color;
+      const s = Math.round(p.size);
+      ctx.fillRect(Math.round(p.x - s * 0.5), Math.round(p.y - s * 0.5), s, s);
+    }
+
+    // 3. Daytime butterflies in Spring/Summer when not stormy and not night
+    const sName = gameState.season ? gameState.season.name : 'spring';
+    const ev = gameState.world.event;
+    const isStorm = ev && ev.type === 'storm' && ev.phase !== 'calm';
+    if ((sName === 'spring' || sName === 'summer') && !isStorm && dl.nightAlpha < 0.05) {
+      ctx.globalAlpha = 0.92;
+      for (let i = 0; i < this._butterflies.length; i++) {
+        const bf = this._butterflies[i];
+        const wing = Math.sin(t * 18 + bf.phase) > 0 ? 3 : 1;
+        const bx = Math.round(bf.x);
+        const by = Math.round(bf.y);
+        ctx.fillStyle = bf.color;
+        ctx.fillRect(bx - wing - 1, by - 1, wing, 2);
+        ctx.fillRect(bx + 1, by - 1, wing, 2);
+        ctx.fillStyle = '#263238';
+        ctx.fillRect(bx, by - 1, 1, 2);
+      }
+    }
+
+    // 4. Occasional offshore jumping fish arc + ripple rings
+    const fr = this._fishRipple;
+    if (fr.active) {
+      const prog = Math.min(1, fr.timer / fr.maxTimer);
+      ctx.globalAlpha = (1 - prog) * 0.72;
+      ctx.strokeStyle = '#b2ebf2';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(fr.x, fr.y, 6 + prog * 22, 3 + prog * 10, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      if (prog < 0.45) {
+        const arc = Math.sin((prog / 0.45) * Math.PI);
+        const fx = Math.round(fr.x - 10 + prog * 44);
+        const fy = Math.round(fr.y - arc * 16);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#e0f7fa';
+        ctx.fillRect(fx - 3, fy - 1, 6, 3);
+        ctx.fillStyle = '#4dd0e1';
+        ctx.fillRect(fx - 5, fy - 2, 2, 4);
+      }
+    }
+    ctx.restore();
+  }
+
   _renderSeasonAtmosphere(ctx) {
     const s = gameState.season;
     const cfg = SEASON_CONFIG[s.name] || SEASON_CONFIG.spring;
+    const t = gameState.time;
 
-    // 1 subtle full-world seasonal tint (covers infinite ocean so wide zooms never show a seam)
+    // 1 subtle full-world seasonal tint (covers infinite ocean so wide/portrait zooms never show a seam)
     if (cfg.overlayColor) {
       ctx.fillStyle = cfg.overlayColor;
-      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+      ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
     }
 
-    // Subtle Alignment World Shift (Good: sunlit gold, Evil: dark crimson/violet haze)
+    // Subtle Alignment World Shift + Shrine wildflowers (Good) / rising embers (Evil)
     const align = gameState.belief.alignment;
     if (align > 40) {
       ctx.fillStyle = 'rgba(255, 240, 150, 0.06)';
-      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+      ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
+      const shrine = this.findBuildingByType('shrine');
+      if (shrine && s.name !== 'winter') {
+        ctx.save();
+        for (let i = 0; i < 6; i++) {
+          const ang = i * 1.05 + 0.4;
+          const fx = Math.round(shrine.x + Math.cos(ang) * 56);
+          const fy = Math.round(shrine.y + 8 + Math.sin(ang) * 26);
+          ctx.fillStyle = i % 2 === 0 ? '#fff59d' : '#f8bbd0';
+          ctx.fillRect(fx, fy, 3, 3);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(fx + 1, fy + 1, 1, 1);
+        }
+        ctx.restore();
+      }
     } else if (align < -40) {
       ctx.fillStyle = 'rgba(95, 22, 42, 0.09)';
-      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+      ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
+      const shrine = this.findBuildingByType('shrine');
+      if (shrine) {
+        ctx.save();
+        for (let i = 0; i < 5; i++) {
+          const phase = (t * 0.55 + i * 0.21) % 1;
+          const ex = Math.round(shrine.x + Math.sin(t * 2 + i * 2) * 44);
+          const ey = Math.round(shrine.y - 12 - phase * 58);
+          ctx.globalAlpha = (1 - phase) * 0.85;
+          ctx.fillStyle = i % 2 === 0 ? '#ff5252' : '#ffab40';
+          ctx.fillRect(ex, ey, 3, 3);
+        }
+        ctx.restore();
+      }
     }
+
+    // 4-Phase Atmospheric Day / Dawn / Golden Hour Dusk / Starlit Night
+    const dl = computeDayLighting(t, this._dayLight);
 
     // Active Storm darkening wash OR gentle Summer diagonal sunbeams
     const ev = gameState.world.event;
     const isStorm = ev && ev.type === 'storm' && ev.phase !== 'calm';
-    const night = this._getNightFactor();
     if (isStorm) {
       ctx.fillStyle = 'rgba(14, 34, 58, 0.14)';
-      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
-    } else if (s.name === 'summer' && night < 0.2) {
-      const rayShift = Math.sin(gameState.time * 0.25) * 45;
+      ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
+    } else if (s.name === 'summer' && dl.nightAlpha < 0.04) {
+      const rayShift = Math.sin(t * 0.25) * 45;
       ctx.save();
       ctx.fillStyle = 'rgba(255, 246, 185, 0.045)';
       for (let i = 0; i < 3; i++) {
@@ -3085,41 +3579,84 @@ export class WorldSystem {
       ctx.restore();
     }
 
-    // Gentle Day/Dusk/Night wash (max alpha 0.17 so pixel art stays clear on mobile)
-    if (night > 0.01) {
+    // Dawn (rose-peach) & Golden Hour Dusk (warm amber) atmospheric tint (warmColor already includes alpha)
+    if (dl.warmAlpha > 0.005 && dl.warmColor) {
       ctx.save();
-      ctx.globalAlpha = Math.min(0.17, night * 0.17);
-      ctx.fillStyle = '#0e1d3a';
-      ctx.fillRect(-1600, -1000, WORLD_WIDTH + 3200, WORLD_HEIGHT + 2000);
+      ctx.fillStyle = dl.warmColor;
+      ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
       ctx.restore();
+    }
 
-      // Warm lantern glows on built houses, shrine, and wonder at night
-      const buildings = gameState.world.buildings;
-      const isEvilGlow = gameState.belief.alignment <= -45;
-      ctx.save();
-      ctx.globalAlpha = Math.min(0.32, night * 0.34);
-      for (let i = 0; i < buildings.length; i++) {
-        const b = buildings[i];
-        if (!b.built) continue;
-        if (b.type === 'shrine' || b.type === 'wonder' || b.type === 'altar') {
-          ctx.fillStyle = isEvilGlow ? '#ff5277' : '#80f5ff';
-          ctx.beginPath();
-          ctx.arc(b.x, b.y - b.renderH * 0.55, 28, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (b.type === 'house' || b.type === 'market' || b.type === 'school') {
-          ctx.fillStyle = isEvilGlow ? '#ff8a65' : '#ffd54f';
-          ctx.beginPath();
-          ctx.arc(b.x, b.y - 18, 22, 0, Math.PI * 2);
-          ctx.fill();
-        }
+    // Starlit Night wash + ocean starlight reflections + double-layer warm lantern halos + fireflies
+    if (dl.nightAlpha > 0.005 || dl.lanternAlpha > 0.02) {
+      if (dl.nightAlpha > 0.005) {
+        ctx.save();
+        ctx.globalAlpha = dl.nightAlpha;
+        ctx.fillStyle = '#0d1b38';
+        ctx.fillRect(-2400, -2400, WORLD_WIDTH + 4800, WORLD_HEIGHT + 4800);
+        ctx.restore();
       }
-      ctx.restore();
+
+      // Twinkling pixel starlight reflected on the surrounding ocean
+      if (dl.starAlpha > 0.04) {
+        ctx.save();
+        for (let i = 0; i < this._seaStars.length; i++) {
+          const st = this._seaStars[i];
+          const twinkle = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(t * 2.8 + st.phase));
+          ctx.globalAlpha = dl.starAlpha * twinkle;
+          ctx.fillStyle = i % 4 === 0 ? '#ffe082' : '#e0f7fa';
+          ctx.fillRect(st.x, st.y, st.size, st.size);
+        }
+        ctx.restore();
+      }
+
+      // Double-layer warm flickering lantern/window halos on built village buildings
+      if (dl.lanternAlpha > 0.02) {
+        const buildings = gameState.world.buildings;
+        const isEvilGlow = gameState.belief.alignment <= -45;
+        ctx.save();
+        for (let i = 0; i < buildings.length; i++) {
+          const b = buildings[i];
+          if (!b.built) continue;
+          const flicker = 0.88 + 0.12 * Math.sin(t * 7.5 + i * 1.9);
+          if (b.type === 'shrine' || b.type === 'wonder' || b.type === 'altar') {
+            const cy = b.y - b.renderH * 0.55;
+            ctx.globalAlpha = dl.lanternAlpha * 0.65 * flicker;
+            ctx.fillStyle = isEvilGlow ? '#ff5277' : '#80f5ff';
+            ctx.beginPath();
+            ctx.arc(b.x, cy, 34, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = dl.lanternAlpha * 1.05 * flicker;
+            ctx.fillStyle = isEvilGlow ? '#ffab91' : '#e0f7fa';
+            ctx.beginPath();
+            ctx.arc(b.x, cy, 13, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (
+            b.type === 'house' ||
+            b.type === 'market' ||
+            b.type === 'school' ||
+            b.type === 'granary'
+          ) {
+            const cy = b.y - 18;
+            ctx.globalAlpha = dl.lanternAlpha * 0.62 * flicker;
+            ctx.fillStyle = isEvilGlow ? '#ff7043' : '#ffb74d';
+            ctx.beginPath();
+            ctx.arc(b.x, cy, 26, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.globalAlpha = dl.lanternAlpha * 1.0 * flicker;
+            ctx.fillStyle = isEvilGlow ? '#ffcc80' : '#fff59d';
+            ctx.beginPath();
+            ctx.arc(b.x, cy, 9, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+      }
 
       // Flickering nighttime fireflies around forest and village edges
-      if (night > 0.32) {
+      if (dl.nightAlpha > 0.06) {
         const fireflies = this._fireflies;
-        const baseA = Math.min(0.9, (night - 0.32) * 1.4);
-        const t = gameState.time;
+        const baseA = Math.min(0.92, (dl.nightAlpha - 0.05) * 6.5);
         ctx.save();
         for (let i = 0; i < fireflies.length; i++) {
           const f = fireflies[i];
@@ -3360,9 +3897,17 @@ export class WorldSystem {
     ctx.ellipse(b.x + sunDx, b.y + 4, b.radius * 1.05 + Math.abs(sunDx) * 0.4, b.radius * 0.45, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    // Subtle drop-zone ring when player is holding a resource
-    if (gameState.godHand.grabbedType === 'resource' && (!b.built || b.type === 'granary')) {
-      ctx.strokeStyle = 'rgba(255, 244, 179, 0.72)';
+    // Subtle drop-zone ring when player is holding a resource (including Shrine/Altar offerings)
+    if (
+      gameState.godHand.grabbedType === 'resource' &&
+      (!b.built || b.type === 'granary' || b.type === 'shrine' || b.type === 'altar')
+    ) {
+      const isOfferingSpot = b.built && (b.type === 'shrine' || b.type === 'altar');
+      ctx.strokeStyle = isOfferingSpot
+        ? b.type === 'altar'
+          ? 'rgba(206, 147, 216, 0.8)'
+          : 'rgba(255, 224, 130, 0.8)'
+        : 'rgba(255, 244, 179, 0.72)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.ellipse(b.x, b.y + 4, b.radius * 1.35, b.radius * 0.65, 0, 0, Math.PI * 2);
@@ -3479,6 +4024,41 @@ export class WorldSystem {
       ctx.fillRect(4, -b.renderH + 15 + flutter, 6, 4);
       ctx.fillStyle = '#ffe082';
       ctx.fillRect(16, -b.renderH + 13 - flutter, 6, 4);
+    }
+
+    // Animated spinning pixel windmill sails on built Windmill
+    if (b.built && b.type === 'windmill') {
+      const isStorm = gameState.world.event && gameState.world.event.type === 'storm' && gameState.world.event.phase !== 'calm';
+      const spin = gameState.time * (isStorm ? 4.8 : 1.9);
+      ctx.save();
+      ctx.translate(0, -b.renderH * 0.62);
+      ctx.rotate(spin);
+      ctx.fillStyle = '#5d4037';
+      ctx.fillRect(-18, -2, 36, 4);
+      ctx.fillRect(-2, -18, 4, 36);
+      ctx.fillStyle = '#fff3e0';
+      ctx.fillRect(-16, -6, 12, 4);
+      ctx.fillRect(4, 2, 12, 4);
+      ctx.fillRect(2, -16, 4, 12);
+      ctx.fillRect(-6, 4, 4, 12);
+      ctx.fillStyle = '#ffe082';
+      ctx.fillRect(-3, -3, 6, 6);
+      ctx.restore();
+    }
+
+    // Twinkling crystal ore glints at built Mine Tunnel entrance
+    if (b.built && b.type === 'mine_tunnel') {
+      const glint = Math.sin(gameState.time * 4.5 + b.x);
+      if (glint > 0.15) {
+        ctx.fillStyle = '#80f5ff';
+        ctx.fillRect(-12, -16, 4, 4);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-11, -15, 2, 2);
+      }
+      if (glint < -0.1) {
+        ctx.fillStyle = '#b3e5fc';
+        ctx.fillRect(10, -12, 3, 3);
+      }
     }
 
     // Crisp Winter snow caps resting on built roofs

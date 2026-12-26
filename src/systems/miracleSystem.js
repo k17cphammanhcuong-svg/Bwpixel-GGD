@@ -18,6 +18,7 @@ export const MIRACLE_TYPE = Object.freeze({
   FIRE: 'fire',
   FOOD: 'food',
   HEAL: 'heal',
+  FOREST: 'forest',
 });
 
 export const MIRACLE_CONFIG = Object.freeze({
@@ -31,6 +32,14 @@ export const MIRACLE_CONFIG = Object.freeze({
     glow: 'rgba(105, 240, 174, 0.36)',
     radius: BALANCE_CONFIG.MIRACLE_HEAL_RADIUS,
     duration: 5.5,
+  },
+  forest: {
+    cost: 14,
+    label: 'Rừng',
+    color: '#76ff03',
+    glow: 'rgba(118, 255, 3, 0.36)',
+    radius: 130,
+    duration: 4.8,
   },
 });
 
@@ -278,6 +287,36 @@ function buildTemplates() {
   add(MIRACLE_TYPE.HEAL, sCurve);
   add(MIRACLE_TYPE.HEAL, sCurveRev);
 
+  // 5. Forest: Closed Triangle ('△' & '▽', CW & CCW, starting from apex or base corner)
+  const triUpCW = [
+    { x: 50, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+    { x: 50, y: 0 },
+  ];
+  const triUpCCW = [
+    { x: 50, y: 0 },
+    { x: 0, y: 100 },
+    { x: 100, y: 100 },
+    { x: 50, y: 0 },
+  ];
+  const triBaseCW = [
+    { x: 0, y: 100 },
+    { x: 50, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+  ];
+  const triDownCW = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 50, y: 100 },
+    { x: 0, y: 0 },
+  ];
+  add(MIRACLE_TYPE.FOREST, triUpCW);
+  add(MIRACLE_TYPE.FOREST, triUpCCW);
+  add(MIRACLE_TYPE.FOREST, triBaseCW);
+  add(MIRACLE_TYPE.FOREST, triDownCW);
+
   return templates;
 }
 
@@ -295,6 +334,7 @@ export class MiracleSystem {
     this._castPayload = { type: null, x: 0, y: 0, radius: 120 };
     this._alignPayload = { delta: 0, reason: '' };
     this._fearBeliefPayload = { amount: 8 };
+    this._synergyPayload = { x: 0, y: 0, kind: '' };
     this._miniCfg = { cost: 0, color: '#4dd0e1', glow: '', radius: 80, duration: 4 };
   }
 
@@ -426,6 +466,8 @@ export class MiracleSystem {
       this._castFood(x, y, cfg);
     } else if (type === MIRACLE_TYPE.HEAL) {
       this._castHeal(x, y, cfg, 1.0);
+    } else if (type === MIRACLE_TYPE.FOREST) {
+      this._castForest(x, y, cfg, false);
     }
 
     this._castPayload.type = type;
@@ -463,6 +505,10 @@ export class MiracleSystem {
     if (type === MIRACLE_TYPE.HEAL) {
       this._castHeal(x, y, miniCfg, scale);
       return 'heal';
+    }
+    if (type === MIRACLE_TYPE.FOREST) {
+      this._castForest(x, y, miniCfg, true);
+      return 'forest';
     }
     if (type === MIRACLE_TYPE.FOOD) {
       const foodGain = Math.max(10, Math.round(22 * scale));
@@ -512,14 +558,16 @@ export class MiracleSystem {
   }
 
   _castRain(x, y, cfg, isMini = false) {
-    // Extinguish any active fire zones within range!
+    // Extinguish any active fire zones within range -> triggers Fertile Steam Synergy!
     const zones = gameState.miracle.zones;
+    let extinguishedZones = 0;
     for (let i = 0; i < zones.length; i++) {
       const z = zones[i];
       if (z.active && z.type === MIRACLE_TYPE.FIRE) {
         if (Math.hypot(z.x - x, z.y - y) <= cfg.radius + z.radius) {
           z.active = false;
-          this.world.spawnDust(z.x, z.y, 10, '#e0f7fa');
+          extinguishedZones++;
+          this.world.spawnDust(z.x, z.y, 12, '#e0f7fa');
         }
       }
     }
@@ -533,6 +581,31 @@ export class MiracleSystem {
     const wateredFarms = this.world.waterFarmsInRadius
       ? this.world.waterFarmsInRadius(x, y, cfg.radius)
       : 0;
+
+    // Elemental Synergy: Rain + Fire -> Fertile Steam Cloud!
+    if (extinguishedZones > 0 || savedTrees > 0) {
+      s.moisture = Math.min(1, s.moisture + 0.35);
+      const farms = gameState.world.farms;
+      for (let i = 0; i < farms.length; i++) {
+        const f = farms[i];
+        if (Math.hypot(f.x - x, f.y - y) <= cfg.radius + 95) {
+          f.growth = Math.min(1, f.growth + 0.35);
+          f.wateredTimer = Math.max(f.wateredTimer, 26);
+          this.world.spawnSpark(f.x, f.y - 12, '#b2ebf2');
+        }
+      }
+      this.world.spawnDust(x, y - 10, 14, '#e0f7fa');
+      this.world.spawnSpark(x, y - 28, '#80deea');
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText('Hơi Nước Màu Mỡ! (+10)', x, y - 42, '#b2ebf2');
+      }
+      this._fearBeliefPayload.amount = 10;
+      eventBus.emit('villager:needMet', this._fearBeliefPayload);
+      this._synergyPayload.x = x;
+      this._synergyPayload.y = y;
+      this._synergyPayload.kind = 'steam';
+      eventBus.emit('MIRACLE_SYNERGY_STEAM', this._synergyPayload);
+    }
 
     const zone = this._acquireZone();
     zone.active = true;
@@ -713,6 +786,59 @@ export class MiracleSystem {
     }
   }
 
+  _castForest(x, y, cfg, isMini = false) {
+    // Check Elemental Synergy: Forest cast over an active Rain zone or rich soil (>= 0.75 moisture)
+    let nearRain = (gameState.season ? gameState.season.moisture : 0) >= 0.75;
+    if (!nearRain) {
+      const zones = gameState.miracle.zones;
+      for (let i = 0; i < zones.length; i++) {
+        const z = zones[i];
+        if (z.active && z.type === MIRACLE_TYPE.RAIN) {
+          if (Math.hypot(z.x - x, z.y - y) <= cfg.radius + z.radius) {
+            nearRain = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (this.world.growForestInRadius) {
+      this.world.growForestInRadius(x, y, cfg.radius, nearRain);
+    }
+
+    const zone = this._acquireZone();
+    zone.active = true;
+    zone.type = MIRACLE_TYPE.FOREST;
+    zone.x = x;
+    zone.y = y;
+    zone.radius = cfg.radius;
+    zone.life = cfg.duration;
+    zone.maxLife = cfg.duration;
+    zone.tickTimer = 1.8;
+    zone.effectTimer = 0;
+
+    this.world.spawnDust(x, y, 8, '#a5d6a7');
+    this.world.spawnSpark(x, y - 22, '#76ff03');
+    this.world.spawnSpark(x - 18, y - 12, '#b9f6ca');
+    this.world.spawnSpark(x + 18, y - 12, '#ccff90');
+
+    this._alignPayload.delta = isMini ? 3 : nearRain ? 8 : 5;
+    this._alignPayload.reason = nearRain ? 'miracle_forest_bloom' : 'miracle_forest';
+    eventBus.emit('ALIGNMENT_CHANGED', this._alignPayload);
+
+    if (nearRain && !isMini) {
+      if (this.world.spawnFloatingText) {
+        this.world.spawnFloatingText('Đại Rừng Sinh Sôi! (+12)', x, y - 42, '#b9f6ca');
+      }
+      this._fearBeliefPayload.amount = 12;
+      eventBus.emit('villager:needMet', this._fearBeliefPayload);
+      this._synergyPayload.x = x;
+      this._synergyPayload.y = y;
+      this._synergyPayload.kind = 'bloom';
+      eventBus.emit('MIRACLE_SYNERGY_BLOOM', this._synergyPayload);
+    }
+  }
+
   update(dt) {
     const m = gameState.miracle;
     if (m.feedbackTimer > 0) {
@@ -748,6 +874,11 @@ export class MiracleSystem {
           const hx = z.x + (Math.random() - 0.5) * z.radius * 1.1;
           const hy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
           this.world.spawnSpark(hx, hy - 6, '#69f0ae');
+        } else if (z.type === MIRACLE_TYPE.FOREST) {
+          z.effectTimer = 0.18;
+          const gx = z.x + (Math.random() - 0.5) * z.radius * 1.15;
+          const gy = z.y + (Math.random() - 0.5) * z.radius * 0.65;
+          this.world.spawnSpark(gx, gy - 8, '#76ff03');
         } else if (z.type === 'campfire') {
           z.effectTimer = 0.11;
           const fx = z.x + (Math.random() - 0.5) * 14;
@@ -767,6 +898,8 @@ export class MiracleSystem {
           this._tickFireScorch(z);
         } else if (z.type === MIRACLE_TYPE.HEAL) {
           z.tickTimer = 1.8;
+        } else if (z.type === MIRACLE_TYPE.FOREST) {
+          z.tickTimer = 2.0;
         } else if (z.type === 'campfire') {
           z.tickTimer = 2.0;
         }
@@ -893,6 +1026,22 @@ export class MiracleSystem {
         ctx.fillStyle = `rgba(255, 255, 255, ${(0.78 * fade).toFixed(2)})`;
         ctx.fillRect(cx - 2, cy - 7, 4, 14);
         ctx.fillRect(cx - 7, cy - 2, 14, 4);
+      } else if (z.type === MIRACLE_TYPE.FOREST) {
+        // Lush emerald bloom sanctuary ring with pixel leaf sprouts
+        ctx.fillStyle = `rgba(118, 255, 3, ${(0.18 * fade).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.ellipse(z.x, z.y, z.radius * 0.78, z.radius * 0.46, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = `rgba(185, 246, 202, ${(0.58 * fade).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        const cx = Math.round(z.x);
+        const cy = Math.round(z.y - 4);
+        ctx.fillStyle = `rgba(118, 255, 3, ${(0.82 * fade).toFixed(2)})`;
+        ctx.fillRect(cx - 2, cy - 8, 4, 12);
+        ctx.fillRect(cx - 7, cy - 5, 5, 4);
+        ctx.fillRect(cx + 2, cy - 6, 5, 4);
       } else if (z.type === MIRACLE_TYPE.FIRE) {
         // Scorched glowing ember ring
         ctx.fillStyle = `rgba(255, 87, 34, ${(0.26 * fade).toFixed(2)})`;

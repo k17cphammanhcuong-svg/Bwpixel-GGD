@@ -663,6 +663,15 @@ export class GodHandSystem {
       ctx.restore();
     }
 
+    // Crisp 2.5D ground shadow beneath the floating God Hand for depth perception
+    ctx.save();
+    const shadowScale = isGrabbing ? 0.78 : 1.0;
+    ctx.fillStyle = outOfReach ? 'rgba(10, 20, 30, 0.16)' : 'rgba(10, 24, 18, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(hx, hy + 8, 13 * shadowScale, 5.5 * shadowScale, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
     ctx.save();
     if (outOfReach) {
       ctx.globalAlpha = 0.52;
@@ -706,6 +715,27 @@ export class GodHandSystem {
     ctx.beginPath();
     ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
     ctx.fill();
+
+    // Alignment Halo: orbiting golden beads (Good >= 35) or smoldering rising embers (Evil <= -35)
+    if (!outOfReach && alignment >= 35) {
+      const t = gameState.time;
+      for (let i = 0; i < 3; i++) {
+        const a = t * 2.4 + (i * Math.PI * 2) / 3;
+        const bx = Math.round(Math.cos(a) * 18);
+        const by = Math.round(Math.sin(a) * 11 - 3);
+        ctx.fillStyle = i === 0 ? '#fffde7' : '#ffe082';
+        ctx.fillRect(bx - 1, by - 1, 3, 3);
+      }
+    } else if (!outOfReach && alignment <= -35) {
+      const t = gameState.time;
+      for (let i = 0; i < 3; i++) {
+        const phase = (t * 1.1 + i * 0.33) % 1;
+        const ex = Math.round(Math.sin(t * 4 + i * 2.1) * 14);
+        const ey = Math.round(10 - phase * 28);
+        ctx.fillStyle = i === 0 ? '#ffab40' : '#ff5252';
+        ctx.fillRect(ex - 1, ey - 1, 3, 3);
+      }
+    }
 
     // Brief feedback ring when a miracle gesture charges or lacks Mana
     const m = gameState.miracle;
