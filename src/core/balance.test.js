@@ -497,7 +497,7 @@ test('White Wolf BDI cognitive engine and 3-slot sliding memory pick intent and 
   assert.equal(wolfCard.lastMemoryLabel, 'Gom tài nguyên');
 });
 
-test('CreatureAISystem action-sheet rows advance across ticks, revert to -1, and eat_fed/mini_miracle beat petted', async () => {
+test('CreatureAISystem unified wolf_idle/wolf_walk 6-frame sheets, idle fallbacks, flipX, and alignment tint', async () => {
   const hadWindow = Object.prototype.hasOwnProperty.call(globalThis, 'window');
   const prevWindow = globalThis.window;
   if (!hadWindow) {
@@ -525,9 +525,10 @@ test('CreatureAISystem action-sheet rows advance across ticks, revert to -1, and
       x: 800,
       y: 480,
       wolfForm: 'fourLegged',
-      facingDir: 'right',
-      facingSign: 1,
+      facingDir: 'left',
+      facingSign: -1,
       phase: 'wander',
+      animState: 'idle',
       animRow: 0,
       animColOffset: 0,
       animFrame: 0,
@@ -540,56 +541,58 @@ test('CreatureAISystem action-sheet rows advance across ticks, revert to -1, and
       feedbackType: null,
       feedbackTimer: 0,
       growth: 0.72,
-      renderW: 78,
-      renderH: 52,
+      renderW: 66,
+      renderH: 66,
       scaleX: 1,
       scaleY: 1,
       mood: 0.5,
       archetype: 'neutral',
-      spriteKey: 'wolf_good_cub',
+      spriteKey: 'wolf_idle',
       thought: null,
       carryingKind: null,
     });
 
-    // 1. All 5 action-sheet rows advance through frames [0, 1, 2, 3] across 10 dt=0.1s ticks
+    // 1. Walk advances through all 6 frames [0..5]; unimplemented actions fall back to idle [0..5]
     const cases = [
       {
         name: 'sit',
+        expectedState: 'idle',
         row: 0,
         step: (c) => {
           c.phase = 'beg';
-          sys._setWonderAnim(c, 0.1, 3.2);
           sys._setActionAnim(c, 0, 0.1, 6.0);
         },
       },
       {
         name: 'run',
+        expectedState: 'walk',
         row: 1,
         step: (c) => {
           c.phase = 'afraid';
-          sys._setWalkAnim(c, 0.1, 12.0, false);
+          sys._setWalkAnim(c, 0.1, 10.0, false);
         },
       },
       {
         name: 'cast',
+        expectedState: 'idle',
         row: 2,
         step: (c) => {
           c.phase = 'mini_miracle';
-          sys._setAnim(c, 2, 0, 0.1, 8.0);
           sys._setActionAnim(c, 2, 0.1, 6.2);
         },
       },
       {
         name: 'slapped',
+        expectedState: 'idle',
         row: 3,
         step: (c) => {
           c.phase = 'stunned';
-          sys._setWonderAnim(c, 0.1, 4.8);
           sys._setActionAnim(c, 3, 0.1, 6.0);
         },
       },
       {
         name: 'petted',
+        expectedState: 'idle',
         row: 4,
         step: (c) => {
           c.phase = 'wander';
@@ -603,75 +606,59 @@ test('CreatureAISystem action-sheet rows advance across ticks, revert to -1, and
     for (const tc of cases) {
       const c = makeCreature();
       const frames = [];
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 14; i++) {
         tc.step(c);
-        assert.equal(c.actionSheetRow, tc.row, `${tc.name} tick ${i} should stay on row ${tc.row}`);
-        frames.push(c.actionSheetFrame);
+        assert.equal(c.animState, tc.expectedState, `${tc.name} tick ${i} should use ${tc.expectedState}`);
+        assert.equal(c.actionSheetRow, tc.row, `${tc.name} tick ${i} should keep row ${tc.row}`);
+        frames.push(c.animFrame);
       }
-      assert.deepEqual(
-        [0, 1, 2, 3].every((f) => frames.includes(f)),
+      assert.equal(
+        [0, 1, 2, 3, 4, 5].every((f) => frames.includes(f)),
         true,
-        `${tc.name} should advance through all 4 frames [0,1,2,3], got ${JSON.stringify(frames)}`
+        `${tc.name} should advance through all 6 frames [0..5], got ${JSON.stringify(frames)}`
       );
-      assert.ok(c.actionSheetTimer > 0, `${tc.name} timer should advance`);
 
-      // Switching to a different action row resets timer and frame to 0
-      const nextRow = (tc.row + 1) % 5;
-      sys._setWonderAnim(c, 0.1, 3.2);
-      sys._setActionAnim(c, nextRow, 0.1, 6.0);
-      assert.equal(c.actionSheetRow, nextRow);
-      assert.equal(c.actionSheetFrame, 0);
-      assert.equal(c.actionSheetTimer, 0);
+      // Switching between walk and idle resets timer/frame to 0
+      const toggleTo = tc.expectedState === 'walk' ? 'idle' : 'walk';
+      sys._setStateAnim(c, toggleTo, 0.1, 6.0);
+      assert.equal(c.animState, toggleTo);
+      assert.equal(c.animFrame, 0);
+      assert.equal(c.animTimer, 0);
 
-      // Regular walk / sleep / eat_fed cleanly revert actionSheetRow to -1
-      c.happyTimer = 0;
-      c.feedbackType = null;
-      c.phase = 'wander';
-      sys._setWalkAnim(c, 0.1, 7.5, false);
-      assert.equal(c.actionSheetRow, -1, `${tc.name} -> calm walk must reset actionSheetRow to -1`);
+      // sleep and eat_fed cleanly fall back to idle and reset actionSheetRow to -1
+      sys._setAnim(c, 5, 4, 0.1, 3.2);
+      assert.equal(c.animState, 'idle');
+      assert.equal(c.actionSheetRow, -1);
 
-      sys._setActionAnim(c, tc.row, 0.1, 6.0);
-      sys._setAnim(c, 5, 4, 0.1, 3.2); // sleep
-      assert.equal(c.actionSheetRow, -1, `${tc.name} -> sleep must reset actionSheetRow to -1`);
-
-      sys._setActionAnim(c, tc.row, 0.1, 6.0);
-      sys._setAnim(c, 5, 0, 0.1, 6.5); // eat_fed
-      assert.equal(c.actionSheetRow, -1, `${tc.name} -> eat_fed must reset actionSheetRow to -1`);
+      sys._setAnim(c, 5, 0, 0.1, 6.5);
+      assert.equal(c.animState, 'idle');
+      assert.equal(c.actionSheetRow, -1);
     }
 
-    // 2. _enterWander clears _prevActionRow so re-entering the same action row starts at frame 0
+    // 2. _enterWander resets animState to idle and clears _prevActionRow
     const rw = makeCreature();
-    sys._setWonderAnim(rw, 0.1, 4.8);
+    rw.animState = 'walk';
     sys._setActionAnim(rw, 3, 0.1, 6.0);
-    sys._setWonderAnim(rw, 0.1, 4.8);
-    sys._setActionAnim(rw, 3, 0.1, 6.0);
-    assert.ok(rw.actionSheetTimer > 0);
     sys._enterWander(rw);
+    assert.equal(rw.animState, 'idle');
     assert.equal(rw.actionSheetRow, -1);
     assert.equal(rw._prevActionRow, -1);
-    sys._setWonderAnim(rw, 0.1, 4.8);
-    sys._setActionAnim(rw, 3, 0.1, 6.0);
-    assert.equal(rw.actionSheetTimer, 0);
-    assert.equal(rw.actionSheetFrame, 0);
 
-    // 3. renderCreature priority: eat_fed and mini_miracle must not be shadowed by ACTION_ROW_PETTED
-    const masterImg = { name: 'master', complete: true, naturalWidth: 1536, naturalHeight: 896 };
-    const actionImg = { name: 'action', complete: true, naturalWidth: 768, naturalHeight: 640 };
-    gameState.assets.images = {
-      wolf_good_cub: masterImg,
-      snow_wolf: masterImg,
-      wolf_good_actions: actionImg,
-    };
-    gameState.belief.alignment = 0;
+    // 3. renderCreature slices 6x256x256 sheets, flips horizontally when facing right, and tints Evil/Good
+    const idleImg = { name: 'idle', complete: true, naturalWidth: 1536, naturalHeight: 256 };
+    const walkImg = { name: 'walk', complete: true, naturalWidth: 1536, naturalHeight: 256 };
+    gameState.assets.images = { wolf_idle: idleImg, wolf_walk: walkImg };
     gameState.time = 1.0;
 
     const draws = [];
+    const scales = [];
     const noop = () => {};
     const mockCtx = {
+      filter: 'none',
       save: noop,
       restore: noop,
       translate: noop,
-      scale: noop,
+      scale: (sx, sy) => scales.push([sx, sy]),
       beginPath: noop,
       ellipse: noop,
       arc: noop,
@@ -681,44 +668,53 @@ test('CreatureAISystem action-sheet rows advance across ticks, revert to -1, and
       strokeRect: noop,
       fillText: noop,
       measureText: () => ({ width: 20 }),
-      drawImage: (img, sx, sy) => draws.push({ img, sx, sy }),
+      drawImage: function (img, sx, sy, sw, sh, dx, dy, dw, dh) {
+        draws.push({ img, sx, sy, sw, sh, dx, dy, dw, dh, filter: this.filter });
+      },
     };
 
-    // eat_fed with happyTimer > 0 & feedbackType === 'pet' -> uses master sheet Row 5
+    // Idle facing left -> unflipped, wolf_idle frame 3 (sx = 768)
     draws.length = 0;
-    const eating = makeCreature();
-    eating.phase = 'eat_fed';
-    eating.happyTimer = 1.8;
-    eating.feedbackType = 'pet';
-    sys._setAnim(eating, 5, 0, 0.1, 6.5);
-    sys.renderCreature(mockCtx, eating);
+    scales.length = 0;
+    mockCtx.filter = 'none';
+    gameState.belief.alignment = 0;
+    const idleLeft = makeCreature();
+    idleLeft.animState = 'idle';
+    idleLeft.animFrame = 3;
+    idleLeft.facingSign = -1;
+    sys.renderCreature(mockCtx, idleLeft);
     assert.equal(draws.length, 1);
-    assert.equal(draws[0].img, masterImg, 'eat_fed should render master sheet meat-bone row, not petted');
-    assert.equal(draws[0].sy, Math.round(5 * (masterImg.naturalHeight / 7)));
+    assert.equal(draws[0].img, idleImg);
+    assert.equal(draws[0].sx, 768);
+    assert.equal(draws[0].sw, 256);
+    assert.equal(draws[0].sh, 256);
+    assert.equal(scales.some(([sx]) => sx === -1), false, 'left-facing wolf should not flip');
 
-    // mini_miracle with happyTimer > 0 & feedbackType === 'pet' -> uses action sheet row 2 (CAST)
+    // Walk facing right + Evil alignment -> flipped (-1, 1), wolf_walk frame 2 (sx = 512), evil filter tint
     draws.length = 0;
-    const casting = makeCreature();
-    casting.phase = 'mini_miracle';
-    casting.happyTimer = 1.8;
-    casting.feedbackType = 'pet';
-    sys._setAnim(casting, 2, 0, 0.1, 8.0);
-    sys._setActionAnim(casting, 2, 0.1, 6.2);
-    sys.renderCreature(mockCtx, casting);
+    scales.length = 0;
+    mockCtx.filter = 'none';
+    gameState.belief.alignment = -50;
+    const walkEvilRight = makeCreature();
+    walkEvilRight.wolfForm = 'twoLegged';
+    walkEvilRight.animState = 'walk';
+    walkEvilRight.animFrame = 2;
+    walkEvilRight.facingSign = 1;
+    sys.renderCreature(mockCtx, walkEvilRight);
     assert.equal(draws.length, 1);
-    assert.equal(draws[0].img, actionImg, 'mini_miracle should render action sheet CAST row');
-    assert.equal(draws[0].sy, Math.round(2 * (actionImg.naturalHeight / 5)));
+    assert.equal(draws[0].img, walkImg);
+    assert.equal(draws[0].sx, 512);
+    assert.equal(scales.some(([sx]) => sx === -1), true, 'right-facing wolf should flip horizontally');
+    assert.ok(draws[0].filter.includes('hue-rotate'), 'evil wolf should apply tint filter');
 
-    // wander with happyTimer > 0 & feedbackType === 'pet' -> still renders action sheet row 4 (PETTED)
+    // Missing walkImg gracefully falls back to idleImg
     draws.length = 0;
-    const petted = makeCreature();
-    petted.phase = 'wander';
-    petted.happyTimer = 1.8;
-    petted.feedbackType = 'pet';
-    sys.renderCreature(mockCtx, petted);
-    assert.equal(draws.length, 1);
-    assert.equal(draws[0].img, actionImg);
-    assert.equal(draws[0].sy, Math.round(4 * (actionImg.naturalHeight / 5)));
+    gameState.assets.images = { wolf_idle: idleImg };
+    const walkFallback = makeCreature();
+    walkFallback.animState = 'walk';
+    walkFallback.animFrame = 1;
+    sys.renderCreature(mockCtx, walkFallback);
+    assert.equal(draws[0].img, idleImg, 'missing wolf_walk should fall back to wolf_idle');
   } finally {
     if (gameStateRef && savedImages !== null) {
       gameStateRef.assets.images = savedImages;

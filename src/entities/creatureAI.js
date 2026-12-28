@@ -46,23 +46,26 @@ const ACTION_KEYS = [
   CREATURE_ACTION.SCARE_VILLAGER,
 ];
 
-const SHEET_COLS = 8;
-const SHEET_ROWS = 7;
-// Ported frame sequences from Bw2pixel-RPG/js/snow_wolf_animator.js (zero GC)
-const CUB_WALK_R_CALM = [1, 2, 3];
-const CUB_WALK_R_RUN = [0, 1, 2, 3];
-const CUB_WALK_L_CALM = [5, 6, 7];
-const CUB_WALK_L_RUN = [4, 5, 6, 7];
-const CUB_DOWN_L = [0, 1];
-const CUB_DOWN_R = [2, 3];
-const CUB_UP_L = [6, 7];
-const CUB_UP_R = [4, 5];
-const ADULT_DOWN_L = [0, 1];
-const ADULT_DOWN_R = [2, 3];
-const ADULT_UP_WALK = [4, 5, 6]; // Skips mirrored r0c7 to prevent mid-walk tail/body flip pop
-const CUB_WONDER_COLS = [0, 1, 3]; // Skips abrupt sitting frame col 2
-const ACTION_SHEET_COLS = 4;
-const ACTION_SHEET_ROWS = 5;
+const WOLF_SHEET_FRAMES = 6;
+const WOLF_FRAME_SIZE = 256;
+// Both new sheets are 1536x256 (6 horizontal 256x256 frames, 3/4 view facing left).
+// Per-sheet scale/offset keeps head height, torso center X, and ground contact locked on idle<->walk swaps.
+const WOLF_ANIM_CFG = Object.freeze({
+  idle: Object.freeze({
+    key: 'wolf_idle',
+    frames: WOLF_SHEET_FRAMES,
+    frameScale: 1.16,
+    footPad: 5 / WOLF_FRAME_SIZE,
+    centerShiftX: 14 / WOLF_FRAME_SIZE,
+  }),
+  walk: Object.freeze({
+    key: 'wolf_walk',
+    frames: WOLF_SHEET_FRAMES,
+    frameScale: 0.98,
+    footPad: 8.5 / WOLF_FRAME_SIZE,
+    centerShiftX: 7 / WOLF_FRAME_SIZE,
+  }),
+});
 const ACTION_ROW_SIT = 0;
 const ACTION_ROW_RUN = 1;
 const ACTION_ROW_CAST = 2;
@@ -275,10 +278,10 @@ export class CreatureAISystem {
     c.growth = g;
     c.growthStage = this._getGrowthStage(g);
     c.wolfForm = g >= EVOLVE_GROWTH_THRESHOLD ? 'twoLegged' : 'fourLegged';
-    c.spriteKey = c.wolfForm === 'twoLegged' ? 'snow_wolf' : 'snow_wolf_cub';
-    // Exact 3:2 sprite aspect ratio (matching 192x128 sheet cells) scaling smoothly from 73x49 -> 200x133 px
-    c.renderW = Math.round(108 * g);
-    c.renderH = Math.round(72 * g);
+    c.spriteKey = 'wolf_idle';
+    // 1:1 square aspect ratio matching 256x256 frames, scaling smoothly with biological growth
+    c.renderW = Math.round(92 * g);
+    c.renderH = Math.round(92 * g);
     c.hitRadius = Math.round(36 * g);
   }
 
@@ -355,7 +358,7 @@ export class CreatureAISystem {
       wolfForm: initialForm,
       growthStage: this._getGrowthStage(initialGrowth),
       archetype: CREATURE_ARCHETYPE.NEUTRAL,
-      spriteKey: initialForm === 'twoLegged' ? 'snow_wolf' : 'snow_wolf_cub',
+      spriteKey: 'wolf_idle',
       x: cx + 76,
       y: cy - 58,
       z: 0,
@@ -365,14 +368,15 @@ export class CreatureAISystem {
       scaleY: 1,
       growth: initialGrowth,
       mood: meta.mood,
-      renderW: Math.round(108 * initialGrowth),
-      renderH: Math.round(72 * initialGrowth),
+      renderW: Math.round(92 * initialGrowth),
+      renderH: Math.round(92 * initialGrowth),
       hitRadius: Math.round(36 * initialGrowth),
       grabbed: false,
       stamina: 85,
-      // Facing direction: 'down' | 'up' | 'right' | 'left' + horizontal tail-lock sign (-1 | 1)
+      // Facing direction: 'down' | 'up' | 'right' | 'left' + horizontal flip sign (-1 left | 1 right)
       facingDir: 'down',
-      facingSign: 1,
+      facingSign: -1,
+      animState: 'idle',
       animRow: 0,
       animColOffset: 0,
       animTimer: 0,
@@ -1669,6 +1673,7 @@ export class CreatureAISystem {
     c.phase = 'wander';
     c.currentAction = null;
     c.fetchResId = null;
+    c.animState = 'idle';
     c.actionSheetRow = -1;
     c._prevActionRow = -1;
     c.stateTimer = 2.6 + Math.random() * 1.8;
@@ -2404,6 +2409,23 @@ export class CreatureAISystem {
     }
   }
 
+  _setStateAnim(c, state, dt, fps) {
+    const nextState = state === 'walk' ? 'walk' : 'idle';
+    if (c.animState !== nextState) {
+      c.animState = nextState;
+      c.animTimer = 0;
+      c.animFrame = 0;
+      return;
+    }
+    const safeFps = Math.max(0, fps || 0);
+    if (safeFps <= 0) {
+      c.animFrame = 0;
+      return;
+    }
+    c.animTimer += dt * safeFps;
+    c.animFrame = Math.floor(c.animTimer) % WOLF_SHEET_FRAMES;
+  }
+
   _setWalkAnim(c, dt, fps, isIdlePose = false) {
     const isUrgent =
       c.phase === 'afraid' ||
@@ -2411,56 +2433,28 @@ export class CreatureAISystem {
       c.phase === 'follow_call' ||
       c.phase === 'fetch_go' ||
       c.phase === 'approach_miracle';
-    const isCub = c.wolfForm === 'fourLegged';
-    const sign = c.facingSign < 0 ? -1 : 1;
 
-    if (c.facingDir === 'down') {
-      if (isCub) {
-        const cols = sign < 0 ? CUB_DOWN_L : CUB_DOWN_R;
-        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
-      } else {
-        const cols = sign < 0 ? ADULT_DOWN_L : ADULT_DOWN_R;
-        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.8 : 5.2, isIdlePose);
-      }
-    } else if (c.facingDir === 'up') {
-      if (isCub) {
-        const cols = sign < 0 ? CUB_UP_L : CUB_UP_R;
-        this._setAnimSeq(c, 0, cols, dt, isUrgent ? 6.5 : 5.0, isIdlePose);
-      } else {
-        this._setAnimSeq(c, 0, ADULT_UP_WALK, dt, isUrgent ? 6.8 : 5.2, isIdlePose);
-      }
-    } else if (isCub) {
-      // Horizontal walk: Right (cols 0..3) / Left (cols 4..7)
-      const cols =
-        c.facingDir === 'right'
-          ? isUrgent
-            ? CUB_WALK_R_RUN
-            : CUB_WALK_R_CALM
-          : isUrgent
-            ? CUB_WALK_L_RUN
-            : CUB_WALK_L_CALM;
-      this._setAnimSeq(c, 1, cols, dt, isUrgent ? 9.0 : 6.2, isIdlePose);
-    } else {
-      const colOffset = c.facingDir === 'right' ? 0 : 4;
-      this._setAnim(c, 1, colOffset, dt, isIdlePose ? 0 : isUrgent ? 9.0 : 6.8);
-      if (isIdlePose) c.animFrame = 0;
-    }
+    c._prevActionRow = c.actionSheetRow;
+    c.actionSheetRow = -1;
 
     if (c.happyTimer > 0 && c.feedbackType === 'pet') {
-      this._setActionAnim(c, ACTION_ROW_PETTED, dt, 6.2);
+      c.actionSheetRow = ACTION_ROW_PETTED;
+      this._setStateAnim(c, 'idle', dt, 6.2);
     } else if (isIdlePose) {
-      this._setActionAnim(c, ACTION_ROW_SIT, dt, 2.8);
+      c.actionSheetRow = ACTION_ROW_SIT;
+      this._setStateAnim(c, 'idle', dt, 4.8);
     } else if (isUrgent) {
-      this._setActionAnim(c, ACTION_ROW_RUN, dt, 8.8);
+      c.actionSheetRow = ACTION_ROW_RUN;
+      this._setStateAnim(c, 'walk', dt, Math.max(9.0, fps || 9.0));
+    } else {
+      this._setStateAnim(c, 'walk', dt, Math.max(6.2, Math.min(9.6, fps || 7.5)));
     }
   }
 
   _setWonderAnim(c, dt, fps) {
-    if (c.wolfForm === 'fourLegged') {
-      this._setAnimSeq(c, 4, CUB_WONDER_COLS, dt, fps, false);
-    } else {
-      this._setAnim(c, 4, 0, dt, fps);
-    }
+    c._prevActionRow = c.actionSheetRow;
+    c.actionSheetRow = -1;
+    this._setStateAnim(c, 'idle', dt, Math.max(3.6, fps || 4.8));
   }
 
   _setAnimSeq(c, row, cols, dt, fps, isIdlePose) {
@@ -2468,12 +2462,7 @@ export class CreatureAISystem {
     c.animColOffset = 0;
     c._prevActionRow = c.actionSheetRow;
     c.actionSheetRow = -1;
-    if (isIdlePose) {
-      c.animFrame = cols[0];
-      return;
-    }
-    c.animTimer += dt * fps;
-    c.animFrame = cols[Math.floor(c.animTimer) % cols.length];
+    this._setStateAnim(c, 'idle', dt, isIdlePose ? 4.2 : Math.max(4.5, fps || 5.2));
   }
 
   _setAnim(c, row, colOffset, dt, fps) {
@@ -2481,8 +2470,8 @@ export class CreatureAISystem {
     c.animColOffset = colOffset;
     c._prevActionRow = c.actionSheetRow;
     c.actionSheetRow = -1;
-    c.animTimer += dt * fps;
-    c.animFrame = Math.floor(c.animTimer) % 4;
+    // Unimplemented action states (sleep, eat, build, entertain, steal, scare) fall back cleanly to idle
+    this._setStateAnim(c, 'idle', dt, Math.max(3.5, Math.min(6.5, fps || 5.0)));
   }
 
   _setActionAnim(c, row, dt, fps) {
@@ -2496,8 +2485,11 @@ export class CreatureAISystem {
       c.actionSheetRow = row;
       c._prevActionRow = row;
       c.actionSheetTimer += dt * fps;
-      c.actionSheetFrame = Math.floor(c.actionSheetTimer) % ACTION_SHEET_COLS;
+      c.actionSheetFrame = Math.floor(c.actionSheetTimer) % WOLF_SHEET_FRAMES;
     }
+    // Only RUN maps to walk; SIT/CAST/SLAPPED/PETTED temporarily fall back to idle
+    const state = row === ACTION_ROW_RUN ? 'walk' : 'idle';
+    this._setStateAnim(c, state, dt, Math.max(4.0, fps || 5.5));
   }
 
   /**
@@ -2584,33 +2576,17 @@ export class CreatureAISystem {
     }
     ctx.restore();
 
-    // 2. White/Evil Wolf sprite frame scaled smoothly by c.growth (action sheet -> master sheet fallback)
+    // 2. Unified Wolf sprite sheets (wolf_idle.png & wolf_walk.png — 6 horizontal 256x256 frames, facing left)
     const isEvilWolf = alignment <= -25 || arch === CREATURE_ARCHETYPE.TYRANT;
-    const masterKey = isEvilWolf
-      ? c.wolfForm === 'twoLegged'
-        ? 'snow_wolf_evil'
-        : 'snow_wolf_evil_cub'
-      : c.spriteKey;
-    const img =
-      gameState.assets.images[masterKey] ||
-      gameState.assets.images[c.spriteKey] ||
-      gameState.assets.images.snow_wolf;
-    const actionKey = isEvilWolf ? 'wolf_evil_actions' : 'wolf_good_actions';
-    const actionImg =
-      gameState.assets.images[actionKey] || gameState.assets.images.wolf_good_actions;
-    const activeActionRow =
-      c.happyTimer > 0 &&
-      c.feedbackType === 'pet' &&
-      c.phase !== 'stunned' &&
-      c.phase !== 'sleep' &&
-      c.phase !== 'eat_fed' &&
-      c.phase !== 'mini_miracle'
-        ? ACTION_ROW_PETTED
-        : c.actionSheetRow;
-    const useActionSheet =
-      activeActionRow >= 0 &&
-      activeActionRow < ACTION_SHEET_ROWS &&
-      Boolean(actionImg && actionImg.complete && actionImg.naturalWidth > 0);
+    const isGoodWolf = alignment >= 25 || arch === CREATURE_ARCHETYPE.GUARDIAN;
+    const isCub = c.wolfForm === 'fourLegged';
+    const animKey = c.animState === 'walk' ? 'walk' : 'idle';
+    const walkImg = gameState.assets.images.wolf_walk;
+    const idleImg = gameState.assets.images.wolf_idle;
+    const useWalk =
+      animKey === 'walk' && Boolean(walkImg && walkImg.complete && walkImg.naturalWidth > 0);
+    const cfg = useWalk ? WOLF_ANIM_CFG.walk : WOLF_ANIM_CFG.idle;
+    const img = useWalk ? walkImg : idleImg;
     const drawX = Math.round(c.x);
     const drawY = Math.round(c.y - happyBounce + sadDroop);
 
@@ -2619,60 +2595,33 @@ export class CreatureAISystem {
     ctx.translate(drawX, drawY);
     ctx.scale(c.scaleX, c.scaleY);
 
-    if (useActionSheet) {
-      const cellW = actionImg.naturalWidth / ACTION_SHEET_COLS;
-      const cellH = actionImg.naturalHeight / ACTION_SHEET_ROWS;
-      const col =
-        activeActionRow === ACTION_ROW_PETTED && c.actionSheetRow !== ACTION_ROW_PETTED
-          ? Math.floor(t * 6.2) % ACTION_SHEET_COLS
-          : Math.max(0, Math.min(ACTION_SHEET_COLS - 1, c.actionSheetFrame || 0));
-      const sx = Math.round(col * cellW);
-      const sy = Math.round(activeActionRow * cellH);
-      const dstW = Math.round(c.renderW);
-      const dstH = Math.round(c.renderH);
-      // Action sheets use anchorY = 121/128 matching the master sheet baseline.
-      const footPad = Math.round(dstH * ((128 - 121) / 128));
-      const dstX = Math.round(-dstW * 0.5);
+    if (img && img.complete && img.naturalWidth > 0) {
+      const cellW = img.naturalWidth / cfg.frames;
+      const cellH = img.naturalHeight;
+      const frameIdx = Math.max(0, Math.min(cfg.frames - 1, c.animFrame || 0));
+      const sx = Math.round(frameIdx * cellW);
+      const sy = 0;
+      // Subtle compact proportion for Chibi/cub form while keeping crisp growth-based scaling
+      const formScaleX = isCub ? 1.04 : 1.0;
+      const formScaleY = isCub ? 0.93 : 1.0;
+      const dstW = Math.round(c.renderW * cfg.frameScale * formScaleX);
+      const dstH = Math.round(c.renderH * cfg.frameScale * formScaleY);
+      const footPad = Math.round(dstH * cfg.footPad);
+      const centerOffset = Math.round(dstW * cfg.centerShiftX);
+      const dstX = Math.round(-dstW * 0.5 + centerOffset);
       const dstY = Math.round(-dstH + footPad);
-      const flipX = c.facingSign < 0 ? -1 : 1;
-      ctx.save();
-      if (flipX < 0) ctx.scale(-1, 1);
-      ctx.drawImage(
-        actionImg,
-        sx,
-        sy,
-        Math.round(cellW),
-        Math.round(cellH),
-        dstX,
-        dstY,
-        dstW,
-        dstH
-      );
-      ctx.restore();
+      // Source sprite faces 3/4 left; flip horizontally when facing right (facingSign > 0)
+      const flipRight = c.facingSign > 0;
 
-      if (alignment >= 35 || arch === CREATURE_ARCHETYPE.GUARDIAN) {
-        ctx.fillStyle = 'rgba(255, 250, 195, 0.13)';
-        ctx.beginPath();
-        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (alignment <= -35 || arch === CREATURE_ARCHETYPE.TYRANT) {
-        ctx.fillStyle = 'rgba(220, 30, 60, 0.16)';
-        ctx.beginPath();
-        ctx.arc(0, -dstH * 0.48, 28 * g, 0, Math.PI * 2);
-        ctx.fill();
+      ctx.save();
+      if (flipRight) ctx.scale(-1, 1);
+      if ('filter' in ctx) {
+        if (isEvilWolf) {
+          ctx.filter = 'hue-rotate(140deg) saturate(1.35) brightness(0.76) contrast(1.12)';
+        } else if (isGoodWolf) {
+          ctx.filter = 'brightness(1.06) saturate(1.08)';
+        }
       }
-    } else if (img && img.complete && img.naturalWidth > 0) {
-      // Dynamic cell size prevents mis-cropping if a stale SW cache serves a different sheet resolution.
-      const cellW = img.naturalWidth / SHEET_COLS;
-      const cellH = img.naturalHeight / SHEET_ROWS;
-      const sx = Math.round((c.animColOffset + c.animFrame) * cellW);
-      const sy = Math.round(c.animRow * cellH);
-      const dstW = Math.round(c.renderW);
-      const dstH = Math.round(c.renderH);
-      // Both sheets have exact 13/256 (~5.1%) transparent foot padding below the paws.
-      const footPad = Math.round(dstH * (13 / 256));
-      const dstX = Math.round(-dstW * 0.5);
-      const dstY = Math.round(-dstH + footPad);
       ctx.drawImage(
         img,
         sx,
@@ -2684,6 +2633,7 @@ export class CreatureAISystem {
         dstW,
         dstH
       );
+      ctx.restore();
 
       if (alignment >= 35 || arch === CREATURE_ARCHETYPE.GUARDIAN) {
         ctx.fillStyle = 'rgba(255, 250, 195, 0.13)';
@@ -2795,8 +2745,8 @@ export class CreatureAISystem {
 
   _renderCreatureBadge(ctx, c, x, y) {
     let icon = null;
-    const hasBakedQuestion = c.animRow === 4 && c.animColOffset === 0;
-    const hasBakedSleepZ = c.animRow === 5 && c.animColOffset === 4;
+    const hasBakedQuestion = false;
+    const hasBakedSleepZ = false;
     if (c.phase === 'hesitate' || c.feedbackType === 'hesitate') {
       // Always show high-contrast warning badge during Teaching Moment so player can intervene!
       icon = 'hesitate';
